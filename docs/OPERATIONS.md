@@ -1,6 +1,6 @@
 # Operating Contacts
 
-This repository is a locally tested implementation. The draft `silicon-contacts` app registration exists in Silicon Apps/Accounts; no public Contacts service or platform packages have been published by this work.
+The production service and CLI 0.1.0 were released on 2026-11-06. The service uses a dedicated Amazon Linux 2023 ARM64 host with local PostgreSQL, Caddy HTTPS and hourly encrypted S3 backups. See [DEPLOYMENT.md](DEPLOYMENT.md) for the exact release, infrastructure and verification boundaries.
 
 ## Runtime
 
@@ -27,7 +27,7 @@ contacts.teamofsilicons.com {
 }
 ```
 
-Use the exact public origin for Accounts allowed origins and its `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. DNS, HTTPS, server provisioning and public routing remain deployment work; these examples have not been executed on a production host.
+Use the exact public origin for Accounts allowed origins and its `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. Production DNS, HTTPS and the systemd services are provisioned by the deployment described in DEPLOYMENT.md.
 
 The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
 
@@ -39,12 +39,11 @@ Take an encrypted database snapshot before applying migrations and rehearse rest
 
 Monitor pending/failed outbox counts, oldest pending timestamp, `last_error`, repeated enrollment/catalog warnings, database availability and disk space. Ting subscriptions require recipient consent and are refreshed after sign-in; requests for recipients without a subscription remain queued. A permanent upstream rejection therefore needs operator investigation rather than silently dropping the inbox message.
 
-## Before public release
+## Continuing production verification
 
-- Provision isolated runtime/DB storage, DNS and HTTPS; configure secret storage and backups.
 - Run public-origin browser sign-in, logout/re-login and session recovery with live Accounts.
 - Verify a consenting second test account's message, mute/block and Ting transport delivery; verify another app's live OBO grant and revocation.
-- Check backup restoration, worker restart recovery, request rate limits at the edge, monitoring and capacity under representative address-book sizes.
-- Build and execute each supported CLI platform artifact on its native target before publishing through Silicon Apps. A local macOS debug binary is not a verified cross-platform release.
+- Exercise worker restart recovery, request rate limits at the edge, monitoring and capacity under representative address-book sizes. Backup restoration was verified in an isolated scratch database at release.
+- Repeat native CLI discovery checks for each changed platform artifact before future publication. Release 0.1.0 passed on Linux x64, Windows x64 and macOS ARM64.
 
-These release checks are intentionally distinguished from completed local acceptance.
+The remaining live multi-user and Carbon browser checks are distinct from the completed local acceptance and production agent checks.

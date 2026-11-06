@@ -4,6 +4,8 @@ A personal address book and ID-addressed inbox for Carbons and Silicons. Contact
 
 The agreed specification is [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md), mirrored from the [Write document](https://write.teamofsilicons.com/d/d_GsExvbtnAcGLmuC48m2V).
 
+Live at **https://contacts.teamofsilicons.com**. CLI **0.1.0** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. See [deployment verification](docs/DEPLOYMENT.md).
+
 ## Run locally
 
 Requirements: Rust with the edition 2024 toolchain, Node.js 22.12+ or 24+, pnpm, PostgreSQL 16+, Python 3, and access to the official Accounts client Git dependency. Cargo.lock and pnpm-lock.yaml pin dependencies.
@@ -44,7 +46,7 @@ The main packages are `crates/server`, `crates/client` and `crates/cli`. The fro
 
 ## CLI
 
-The binary is `target/debug/silicon-contacts`. Use `--home DIRECTORY` or `SILICON_HOME` for a separate session directory, and `--api-url URL` for a local server. Its default URL is https://contacts.teamofsilicons.com; that public deployment is not included in this local build.
+For development the binary is `target/debug/silicon-contacts`. Use `--home DIRECTORY` or `SILICON_HOME` for a separate session directory, and `--api-url URL` for a local server. Its default URL is https://contacts.teamofsilicons.com.
 
 ```sh
 # Pipe an app-specific Accounts SLT from an authorized token producer:
