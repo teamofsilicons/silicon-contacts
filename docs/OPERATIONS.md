@@ -1,0 +1,50 @@
+# Operating Contacts
+
+This repository is a locally tested implementation. The draft `silicon-contacts` app registration exists in Silicon Apps/Accounts; no public Contacts service or platform packages have been published by this work.
+
+## Runtime
+
+Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-server`, and `web/dist` with the locked pnpm dependencies. Keep the compiled web directory and binary together. Run as a restricted service account with the following environment, obtained from the deployment's secret store or a mode-0600 environment file:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Contacts-only PostgreSQL connection |
+| `CONTACTS_APP_ID` | `silicon-contacts` |
+| `CONTACTS_APP_SECRET` | Private Accounts app credential |
+| `CONTACTS_ENCRYPTION_KEY` | Stable random 32-byte key, standard base64 |
+| `CONTACTS_PUBLIC_URL` | `https://contacts.teamofsilicons.com` |
+| `CONTACTS_BIND` | Loopback listener, e.g. `127.0.0.1:8798` |
+| `CONTACTS_WEB_DIR` | Absolute path to built `web/dist` |
+| `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` |
+| `TING_URL` / `TING_APP_ID` | `https://ting.teamofsilicons.com` / `ting` |
+| `RUST_LOG` | `info` |
+
+Put an HTTPS reverse proxy in front of the single API/frontend listener, for example Caddy:
+
+```caddy
+contacts.teamofsilicons.com {
+    reverse_proxy 127.0.0.1:8798
+}
+```
+
+Use the exact public origin for Accounts allowed origins and its `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. DNS, HTTPS, server provisioning and public routing remain deployment work; these examples have not been executed on a production host.
+
+The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
+
+## State and recovery
+
+Persist and back up PostgreSQL and the session encryption key together. Photos, contacts, settings, local sessions, messages, idempotency receipts and notification queues all live in the database. Losing/rotating the encryption key without a migration invalidates existing encrypted credentials. Keep app credentials out of logs, process arguments, source and browser storage.
+
+Take an encrypted database snapshot before applying migrations and rehearse restoration to a separate database. Retain the old binary/web revision, but do not run it against a newer schema until compatibility is checked. An interrupted message commit is atomic; retry the same key to resolve an uncertain result. Contacts performs no periodic history deletion. Users delete their own visible message copies; the other participant's copy remains.
+
+Monitor pending/failed outbox counts, oldest pending timestamp, `last_error`, repeated enrollment/catalog warnings, database availability and disk space. Ting subscriptions require recipient consent and are refreshed after sign-in; requests for recipients without a subscription remain queued. A permanent upstream rejection therefore needs operator investigation rather than silently dropping the inbox message.
+
+## Before public release
+
+- Provision isolated runtime/DB storage, DNS and HTTPS; configure secret storage and backups.
+- Run public-origin browser sign-in, logout/re-login and session recovery with live Accounts.
+- Verify a consenting second test account's message, mute/block and Ting transport delivery; verify another app's live OBO grant and revocation.
+- Check backup restoration, worker restart recovery, request rate limits at the edge, monitoring and capacity under representative address-book sizes.
+- Build and execute each supported CLI platform artifact on its native target before publishing through Silicon Apps. A local macOS debug binary is not a verified cross-platform release.
+
+These release checks are intentionally distinguished from completed local acceptance.

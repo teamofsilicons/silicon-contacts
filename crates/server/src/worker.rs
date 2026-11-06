@@ -1,0 +1,392 @@
+use super::*;
+use chrono::{Datelike, Timelike};
+use silicon_accounts_client::types::{IssueAppVerification, IssueUserVerification};
+pub async fn run(app: App) {
+    let mut catalog = false;
+    let mut next_schedule = 0;
+    loop {
+        if !catalog {
+            match register(&app).await {
+                Ok(()) => catalog = true,
+                Err(e) => tracing::warn!(code=%e.code,"Ting catalog registration will retry"),
+            }
+        }
+        if now() >= next_schedule {
+            if let Err(e) = enroll(&app).await {
+                tracing::warn!(code=%e.code,"Ting subscription scan will retry");
+            }
+            if let Err(e) = schedule(&app, chrono::Utc::now()).await {
+                tracing::warn!(code=%e.code,"Reminder scheduling will retry");
+            }
+            next_schedule = now() + 30;
+        }
+        if catalog && let Err(e) = deliver(&app).await {
+            tracing::warn!(code=%e.code,"Notification delivery will retry");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
+    let p = app
+        .app()
+        .issue_app_verification(
+            &IssueAppVerification {
+                receiving_app: app.config.ting_app.clone(),
+                scopes: vec![scope.into()],
+                access_ttl_seconds: Some(300),
+            },
+            Some(&format!("{key}:{}", now() / 120)),
+        )
+        .await?;
+    Ok(p.proof_token.expose().into())
+}
+async fn register(app: &App) -> Result<()> {
+    let proof = proof(app, "types.manage", "contacts-catalog").await?;
+    for (kind, desc) in [
+        (
+            "message.received",
+            "A Carbon or Silicon sent you a message.",
+        ),
+        ("birthday.reminded", "A saved contact has a birthday today."),
+        ("inbox.unread", "Your daily unread message count."),
+    ] {
+        let r = app
+            .http
+            .post(format!(
+                "{}/v1/apps/{}/types",
+                app.config.ting_url, app.config.app_id
+            ))
+            .bearer_auth(&proof)
+            .json(&json!({"type":format!("{}.{kind}",app.config.app_id),"description":desc}))
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            let status = r.status();
+            let v: Value = r.json().await.unwrap_or_default();
+            if !(status.as_u16() == 409
+                && (v["error"]["code"] == "type_exists" || v["code"] == "type_exists"))
+            {
+                return Err(Error::new(
+                    503,
+                    "ting_catalog_pending",
+                    "Ting notification types could not be registered.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+async fn enroll(app: &App) -> Result<()> {
+    let rows=sqlx::query("SELECT DISTINCT ON(s.owner) s.hash,s.owner FROM sessions s LEFT JOIN subscriptions t ON t.owner=s.owner WHERE NOT s.revoked AND (t.owner IS NULL OR t.registered_at<$1) ORDER BY s.owner,s.created_at DESC").bind(now()-3600).fetch_all(&app.db).await?;
+    for r in rows {
+        let owner: String = r.get("owner");
+        let session_hash: String = r.get("hash");
+        let result=async {
+   let v=auth::tokens(app,&session_hash).await?;let token=string(&v,"access_token")?;
+   let p=app.app().issue_user_verification(&IssueUserVerification {subject_token:token.into(),receiving_app:app.config.ting_app.clone(),scopes:vec!["subscriptions.register".into()],access_ttl_seconds:Some(300)},Some(&format!("contacts-enroll:{owner}:{}",now()/120))).await?;
+   let r=app.http.post(format!("{}/v1/subscriptions",app.config.ting_url)).bearer_auth(p.proof_token.expose()).json(&json!({"app_id":app.config.app_id,"for":owner})).send().await?;
+   if !r.status().is_success(){return Err(Error::new(503,"ting_enrollment_pending","Notification subscription is pending."))}
+   sqlx::query("INSERT INTO subscriptions(owner,registered_at) VALUES($1,$2) ON CONFLICT(owner) DO UPDATE SET registered_at=$2").bind(&owner).bind(now()).execute(&app.db).await?;
+   let info=app.app().userinfo(token).await?;
+   let timezone=info.account.timezone.clone().unwrap_or_else(||"UTC".into());
+   let mut profile=serde_json::to_value(info.account).map_err(|_|internal())?;
+   profile["timezone"]=json!(timezone);
+   auth::identity(app,&profile).await?;Ok::<_,Error>(())
+  }.await;
+        if let Err(e) = result {
+            tracing::warn!(code=%e.code,"Ting registration will retry");
+        }
+    }
+    Ok(())
+}
+pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()> {
+    let owners=sqlx::query("SELECT uuid,timezone FROM identities WHERE EXISTS(SELECT 1 FROM sessions WHERE owner=uuid AND NOT revoked)").fetch_all(&app.db).await?;
+    for owner in owners {
+        let id: String = owner.get("uuid");
+        let tz = owner
+            .get::<String, _>("timezone")
+            .parse::<chrono_tz::Tz>()
+            .unwrap_or(chrono_tz::UTC);
+        let local = at.with_timezone(&tz);
+        let day = local.format("%Y-%m-%d").to_string();
+        let mut tx = app.db.begin().await?;
+        api::lock(&mut tx, &id).await?;
+        if local.hour() >= 20 {
+            let inserted=sqlx::query("INSERT INTO schedule_runs(owner,day,kind) VALUES($1,$2,'digest') ON CONFLICT DO NOTHING").bind(&id).bind(&day).execute(&mut *tx).await?.rows_affected()>0;
+            if inserted {
+                let unread:i64=sqlx::query_scalar("SELECT count(*) FROM messages WHERE recipient=$1 AND read_at IS NULL AND NOT recipient_deleted").bind(&id).fetch_one(&mut *tx).await?;
+                if unread > 0 {
+                    api::enqueue(&mut tx,&format!("digest:{id}:{day}"),&id,"inbox.unread",&json!({"unread":unread,"body":format!("You have {unread} unread messages."),"date":day}),at.timestamp()).await?;
+                }
+            }
+        }
+        let contacts=sqlx::query("SELECT peer,name,birthday_year FROM contacts WHERE owner=$1 AND birthday_month=$2 AND birthday_day=$3").bind(&id).bind(local.month() as i32).bind(local.day() as i32).fetch_all(&mut *tx).await?;
+        for c in contacts {
+            let peer: String = c.get("peer");
+            let name: String = c.get("name");
+            let age = c
+                .get::<Option<i32>, _>("birthday_year")
+                .map(|y| local.year() - y);
+            let body = format!(
+                "It's {name}'s birthday today{}.",
+                age.map(|n| format!(" ({n})")).unwrap_or_default()
+            );
+            api::enqueue(
+                &mut tx,
+                &format!("birthday:{id}:{peer}:{day}"),
+                &id,
+                "birthday.reminded",
+                &json!({"contact":peer,"name":name,"age":age,"body":body,"date":day}),
+                at.timestamp(),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
+}
+async fn deliver(app: &App) -> Result<()> {
+    for _ in 0..20 {
+        let mut tx = app.db.begin().await?;
+        let Some(row)=sqlx::query("SELECT * FROM outbox WHERE status='pending' AND next_at<=$1 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED").bind(now()).fetch_optional(&mut *tx).await? else {break};
+        let id: i64 = row.get("id");
+        let recipient: String = row.get("recipient");
+        let kind: String = row.get("kind");
+        let key: String = row.get("event_key");
+        let mut p: Value = row.get("payload");
+        api::lock(&mut tx, &recipient).await?;
+        if kind == "message.received" {
+            let sender = string(&p, "sender")?;
+            let suppress = match api::policy(&mut tx, &recipient, sender).await {
+                Ok((_, muted)) => muted,
+                Err(e) if e.status == 403 => true,
+                Err(e) => return Err(e),
+            };
+            let deleted: bool =
+                sqlx::query_scalar("SELECT recipient_deleted FROM messages WHERE id=$1")
+                    .bind(string(&p, "message_id")?)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .unwrap_or(true);
+            if suppress || deleted {
+                sqlx::query("UPDATE outbox SET status='suppressed' WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                continue;
+            }
+            if p["notification"].is_null() {
+                let name: Option<String> =
+                    sqlx::query_scalar("SELECT name FROM contacts WHERE owner=$1 AND peer=$2")
+                        .bind(&recipient)
+                        .bind(sender)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                let public_id: String =
+                    sqlx::query_scalar("SELECT public_id FROM identities WHERE uuid=$1")
+                        .bind(sender)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                p["sender_label"] = json!(name.unwrap_or_else(|| format!("{public_id} (unsaved)")));
+            }
+        }
+        if p["notification"].is_null() {
+            let data = p.clone();
+            p["notification"] = json!({"type":format!("{}.{kind}",app.config.app_id),"for":recipient,"key":key,"data":data,"metadata":{"url":format!("{}/inbox",app.config.public_url)}});
+            sqlx::query("UPDATE outbox SET payload=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&p)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Persist the exact notification before sending, so retries keep Ting's idempotency contract.
+        sqlx::query("UPDATE outbox SET next_at=$2 WHERE id=$1")
+            .bind(id)
+            .bind(now() + 30)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let result = async {
+            let proof = proof(app, "tings.send", &key).await?;
+            let r = app
+                .http
+                .post(format!("{}/v1/tings", app.config.ting_url))
+                .bearer_auth(proof)
+                .json(&p["notification"])
+                .send()
+                .await?;
+            if !r.status().is_success() {
+                return Err(Error::new(
+                    503,
+                    "ting_pending",
+                    format!(
+                        "Ting returned HTTP {}. Delivery will retry.",
+                        r.status().as_u16()
+                    ),
+                ));
+            }
+            Ok::<_, Error>(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                sqlx::query("UPDATE outbox SET status='sent',attempts=attempts+1,last_error=NULL WHERE id=$1").bind(id).execute(&app.db).await?;
+            }
+            Err(e) => {
+                sqlx::query("UPDATE outbox SET attempts=attempts+1,next_at=$2+LEAST(300,(1::bigint << LEAST(attempts,8))),last_error=$3 WHERE id=$1").bind(id).bind(now()).bind(e.code).execute(&app.db).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn reminders_obey_local_dates_and_are_idempotent() {
+        let url = std::env::var("CONTACTS_TEST_DATABASE_URL")
+            .expect("Set CONTACTS_TEST_DATABASE_URL to a disposable test database");
+        assert!(
+            url.ends_with("contacts_scheduler_test"),
+            "Only the named test database is allowed"
+        );
+        let db = PgPool::connect(&url).await.unwrap();
+        sqlx::migrate!("../../migrations").run(&db).await.unwrap();
+        sqlx::query("TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE").execute(&db).await.unwrap();
+        let app = App {
+            db,
+            accounts: AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+            http: reqwest::Client::new(),
+            config: Arc::new(Config {
+                app_id: "silicon-contacts".into(),
+                app_secret: "test".into(),
+                public_url: "http://localhost".into(),
+                accounts_url: "http://127.0.0.1:8797".into(),
+                ting_url: "http://127.0.0.1:8797".into(),
+                ting_app: "ting".into(),
+                key: vec![0; 32],
+            }),
+        };
+        for (id, tz) in [
+            ("owner", "Asia/Kolkata"),
+            ("peer", "UTC"),
+            ("new-york", "America/New_York"),
+        ] {
+            auth::identity(
+                &app,
+                &json!({"uuid":id,"id":format!("si:{id}"),"timezone":tz}),
+            )
+            .await
+            .unwrap();
+        }
+        for id in ["owner", "new-york"] {
+            sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$1,'test',0,0)").bind(id).execute(&app.db).await.unwrap();
+        }
+        sqlx::query("INSERT INTO contacts(owner,peer,name,birthday_month,birthday_day,birthday_year,created_at,updated_at) VALUES('owner','peer','Buddy',11,6,2000,0,0)").execute(&app.db).await.unwrap();
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        schedule(&app, at("2026-11-05T18:29:59Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox")
+                .fetch_one(&app.db)
+                .await
+                .unwrap(),
+            0
+        );
+        schedule(&app, at("2026-11-05T18:30:00Z")).await.unwrap();
+        let p: Value =
+            sqlx::query_scalar("SELECT payload FROM outbox WHERE kind='birthday.reminded'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(p["age"], 26);
+        assert_eq!(p["body"], "It's Buddy's birthday today (26).");
+        sqlx::query("INSERT INTO messages(id,sender,recipient,body,created_at) VALUES('one','peer','owner','hello',0),('two','peer','new-york','hello',0)").execute(&app.db).await.unwrap();
+        schedule(&app, at("2026-11-06T14:29:59Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE kind='inbox.unread' AND recipient='owner'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            0
+        );
+        schedule(&app, at("2026-11-06T14:30:00Z")).await.unwrap();
+        schedule(&app, at("2026-11-06T14:30:01Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE kind='inbox.unread' AND recipient='owner'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE kind='birthday.reminded'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            1
+        );
+        // Read inboxes do not produce the next day's daily notification.
+        sqlx::query("UPDATE messages SET read_at=1 WHERE recipient='owner'")
+            .execute(&app.db)
+            .await
+            .unwrap();
+        schedule(&app, at("2026-11-07T14:30:00Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE kind='inbox.unread' AND recipient='owner'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            1
+        );
+        // Midnight without a birth year: no invented age.
+        sqlx::query("UPDATE contacts SET birthday_year=NULL")
+            .execute(&app.db)
+            .await
+            .unwrap();
+        schedule(&app, at("2027-11-05T18:30:00Z")).await.unwrap();
+        let p: Value = sqlx::query_scalar(
+            "SELECT payload FROM outbox WHERE event_key='birthday:owner:peer:2027-11-06'",
+        )
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+        assert!(p["age"].is_null());
+        assert_eq!(p["body"], "It's Buddy's birthday today.");
+        // 20:00 after US daylight saving ends is 01:00 UTC, not the summer offset.
+        schedule(&app, at("2026-11-02T00:59:59Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE event_key='digest:new-york:2026-11-01'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            0
+        );
+        schedule(&app, at("2026-11-02T01:00:00Z")).await.unwrap();
+        schedule(&app, at("2026-11-02T01:00:00Z")).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox WHERE event_key='digest:new-york:2026-11-01'"
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+            1
+        );
+    }
+}

@@ -1,0 +1,550 @@
+use super::*;
+use axum::{
+    extract::{Multipart, Path, Query, State},
+    routing::{post, put},
+};
+use chrono::{Datelike, NaiveDate};
+use serde::Deserialize;
+use sqlx::{Postgres, Transaction};
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/v1/lookup", get(lookup))
+        .route("/v1/contacts", get(contacts).post(save_contact))
+        .route(
+            "/v1/contacts/{id}",
+            get(contact).put(update_contact).delete(remove_contact),
+        )
+        .route("/v1/relationships", get(relationships))
+        .route("/v1/relationships/{id}", put(relationship))
+        .route("/v1/settings", get(settings).patch(set_settings))
+        .route("/v1/messages", get(messages).post(send))
+        .route("/v1/messages/read", post(read))
+        .route("/v1/messages/{id}", axum::routing::delete(delete_message))
+        .route("/v1/photos", post(upload_photo))
+        .route("/v1/photos/{id}", get(photo))
+}
+#[derive(Deserialize, Default)]
+struct List {
+    #[serde(default)]
+    offset: i64,
+    limit: Option<i64>,
+    q: Option<String>,
+    peer: Option<String>,
+    #[serde(rename = "box")]
+    box_: Option<String>,
+}
+fn paging(q: &List) -> Result<(i64, i64)> {
+    if q.offset < 0 {
+        return Err(Error::new(
+            422,
+            "invalid_page",
+            "Offset must be zero or higher.",
+        ));
+    }
+    Ok((q.limit.unwrap_or(100).clamp(1, 200), q.offset))
+}
+pub async fn lock(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+async fn lookup(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<List>,
+) -> Result<Json<Value>> {
+    auth::actor(&app, &h, "contacts.read").await?;
+    Ok(Json(
+        auth::resolve(&app, q.q.as_deref().unwrap_or("")).await?,
+    ))
+}
+
+fn contact_json(r: &sqlx::postgres::PgRow) -> Value {
+    json!({"uuid":r.get::<String,_>("peer"),"account":r.get::<Value,_>("profile"),"name":r.get::<String,_>("name"),"note":r.get::<String,_>("note"),"photo_id":r.get::<Option<String>,_>("photo_id"),"phone":r.get::<String,_>("phone"),"email":r.get::<String,_>("email"),"birthday_month":r.get::<Option<i32>,_>("birthday_month"),"birthday_day":r.get::<Option<i32>,_>("birthday_day"),"birthday_year":r.get::<Option<i32>,_>("birthday_year"),"trust":r.get::<i16,_>("trust"),"muted":r.get::<bool,_>("muted"),"blocked":r.get::<bool,_>("blocked")})
+}
+async fn contacts(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<List>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    let (limit, offset) = paging(&q)?;
+    let search = format!("%{}%", q.q.as_deref().unwrap_or(""));
+
+    let rows=sqlx::query("SELECT c.*, i.profile, COALESCE(r.muted,false) muted, COALESCE(r.blocked,false) blocked FROM contacts c JOIN identities i ON i.uuid=c.peer LEFT JOIN relationships r ON r.owner=c.owner AND r.peer=c.peer WHERE c.owner=$1 AND (c.name ILIKE $2 OR i.public_id ILIKE $2) ORDER BY lower(c.name),c.peer LIMIT $3 OFFSET $4").bind(&a.uuid).bind(&search).bind(limit).bind(offset).fetch_all(&app.db).await?;
+    let total:i64=sqlx::query_scalar("SELECT count(*) FROM contacts c JOIN identities i ON i.uuid=c.peer WHERE c.owner=$1 AND (c.name ILIKE $2 OR i.public_id ILIKE $2)").bind(&a.uuid).bind(&search).fetch_one(&app.db).await?;
+    let mut items = Vec::new();
+    for row in rows {
+        let mut v = contact_json(&row);
+        if let Ok(current) = auth::resolve(&app, string(&v, "uuid")?).await {
+            v["account"] = current;
+        }
+        items.push(v)
+    }
+    Ok(Json(
+        json!({"items":items,"total":total,"offset":offset,"limit":limit}),
+    ))
+}
+async fn get_contact(app: &App, owner: &str, peer: &str) -> Result<Value> {
+    let row=sqlx::query("SELECT c.*, i.profile, COALESCE(r.muted,false) muted, COALESCE(r.blocked,false) blocked FROM contacts c JOIN identities i ON i.uuid=c.peer LEFT JOIN relationships r ON r.owner=c.owner AND r.peer=c.peer WHERE c.owner=$1 AND c.peer=$2").bind(owner).bind(peer).fetch_optional(&app.db).await?.ok_or_else(||Error::new(404,"contact_not_found","This account is not in your contacts."))?;
+    Ok(contact_json(&row))
+}
+async fn contact(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    let p = auth::resolve(&app, &id).await?;
+    Ok(Json(get_contact(&app, &a.uuid, string(&p, "uuid")?).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactInput {
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    note: String,
+    photo_id: Option<String>,
+    #[serde(default)]
+    phone: String,
+    #[serde(default)]
+    email: String,
+    birthday_month: Option<i32>,
+    birthday_day: Option<i32>,
+    birthday_year: Option<i32>,
+    trust: Option<u8>,
+}
+fn validate(c: &ContactInput) -> Result<()> {
+    if c.name.trim().is_empty()
+        || c.name.len() > 200
+        || c.note.len() > 10000
+        || c.phone.len() > 100
+        || c.email.len() > 320
+    {
+        return Err(Error::new(
+            422,
+            "invalid_contact",
+            "A name is required (up to 200 characters). Keep notes under 10,000 characters.",
+        ));
+    }
+    if c.trust == Some(0) {
+        return Err(Error::new(
+            422,
+            "invalid_trust",
+            "Saved contacts have trust from 1 to 255. Zero means not saved.",
+        ));
+    }
+    match (c.birthday_month, c.birthday_day, c.birthday_year) {
+        (None, None, None) => {}
+        (Some(m), Some(d), y)
+            if (1..=12).contains(&m)
+                && (1..=31).contains(&d)
+                && y.is_none_or(|y| (1..=chrono::Utc::now().year()).contains(&y))
+                && NaiveDate::from_ymd_opt(y.unwrap_or(2000), m as u32, d as u32).is_some() => {}
+        _ => {
+            return Err(Error::new(
+                422,
+                "invalid_birthday",
+                "Enter a valid month and day, with an optional birth year.",
+            ));
+        }
+    };
+    Ok(())
+}
+async fn save_contact(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(c): Json<ContactInput>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.write").await?;
+    let id =
+        c.id.as_deref()
+            .ok_or_else(|| Error::new(422, "id_required", "Choose a c:id or si:id."))?;
+    let peer = auth::resolve(&app, id).await?;
+    save(&app, &a.uuid, string(&peer, "uuid")?, &c).await
+}
+async fn update_contact(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(c): Json<ContactInput>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.write").await?;
+    let peer = auth::resolve(&app, &id).await?;
+    save(&app, &a.uuid, string(&peer, "uuid")?, &c).await
+}
+async fn save(app: &App, owner: &str, peer: &str, c: &ContactInput) -> Result<Json<Value>> {
+    validate(c)?;
+    if owner == peer {
+        return Err(Error::new(
+            422,
+            "self_contact",
+            "Choose another Carbon or Silicon.",
+        ));
+    }
+    if let Some(photo) = &c.photo_id {
+        let valid: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photos WHERE id=$1 AND owner=$2)")
+                .bind(photo)
+                .bind(owner)
+                .fetch_one(&app.db)
+                .await?;
+        if !valid {
+            return Err(Error::new(
+                422,
+                "invalid_photo",
+                "Upload a profile picture in your account first.",
+            ));
+        }
+    }
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx, owner).await?;
+    sqlx::query("INSERT INTO contacts(owner,peer,name,note,photo_id,phone,email,birthday_month,birthday_day,birthday_year,trust,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12) ON CONFLICT(owner,peer) DO UPDATE SET name=$3,note=$4,photo_id=$5,phone=$6,email=$7,birthday_month=$8,birthday_day=$9,birthday_year=$10,trust=$11,updated_at=$12").bind(owner).bind(peer).bind(c.name.trim()).bind(&c.note).bind(&c.photo_id).bind(&c.phone).bind(&c.email).bind(c.birthday_month).bind(c.birthday_day).bind(c.birthday_year).bind(i16::from(c.trust.unwrap_or(1))).bind(now()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(get_contact(app, owner, peer).await?))
+}
+async fn remove_contact(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.write").await?;
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx, &a.uuid).await?;
+    sqlx::query("DELETE FROM contacts WHERE owner=$1 AND peer=$2")
+        .bind(&a.uuid)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"deleted":true})))
+}
+async fn relationships(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    let rows=sqlx::query("SELECT r.*,i.profile,c.name FROM relationships r JOIN identities i ON i.uuid=r.peer LEFT JOIN contacts c ON c.owner=r.owner AND c.peer=r.peer WHERE r.owner=$1 AND (r.muted OR r.blocked) ORDER BY i.public_id").bind(&a.uuid).fetch_all(&app.db).await?;
+    Ok(Json(
+        json!({"items":rows.iter().map(|r|json!({"uuid":r.get::<String,_>("peer"),"account":r.get::<Value,_>("profile"),"name":r.get::<Option<String>,_>("name"),"muted":r.get::<bool,_>("muted"),"blocked":r.get::<bool,_>("blocked")})).collect::<Vec<_>>()}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Relationship {
+    muted: Option<bool>,
+    blocked: Option<bool>,
+}
+async fn relationship(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<Relationship>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.write").await?;
+    let p = auth::resolve(&app, &id).await?;
+    let peer = string(&p, "uuid")?;
+    if peer == a.uuid {
+        return Err(Error::new(
+            422,
+            "self_contact",
+            "Choose another Carbon or Silicon.",
+        ));
+    }
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx, &a.uuid).await?;
+    sqlx::query("INSERT INTO relationships(owner,peer,muted,blocked) VALUES($1,$2,COALESCE($3,false),COALESCE($4,false)) ON CONFLICT(owner,peer) DO UPDATE SET muted=COALESCE($3,relationships.muted),blocked=COALESCE($4,relationships.blocked)").bind(&a.uuid).bind(peer).bind(v.muted).bind(v.blocked).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"updated":true})))
+}
+async fn settings(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "settings.read").await?;
+    let r = sqlx::query(
+        "SELECT s.*,i.timezone FROM settings s JOIN identities i ON i.uuid=s.owner WHERE owner=$1",
+    )
+    .bind(&a.uuid)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(Json(
+        json!({"mute_unknown":r.get::<bool,_>("mute_unknown"),"block_unknown":r.get::<bool,_>("block_unknown"),"timezone":r.get::<String,_>("timezone")}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    mute_unknown: Option<bool>,
+    block_unknown: Option<bool>,
+}
+async fn set_settings(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(v): Json<Settings>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "settings.write").await?;
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx, &a.uuid).await?;
+    sqlx::query("UPDATE settings SET mute_unknown=COALESCE($2,mute_unknown),block_unknown=COALESCE($3,block_unknown) WHERE owner=$1").bind(&a.uuid).bind(v.mute_unknown).bind(v.block_unknown).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"updated":true})))
+}
+pub async fn policy(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: &str,
+    peer: &str,
+) -> Result<(bool, bool)> {
+    let row=sqlx::query("SELECT s.mute_unknown,s.block_unknown,EXISTS(SELECT 1 FROM contacts WHERE owner=$1 AND peer=$2) saved,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked FROM settings s LEFT JOIN relationships r ON r.owner=s.owner AND r.peer=$2 WHERE s.owner=$1").bind(owner).bind(peer).fetch_one(&mut **tx).await?;
+    let saved = row.get::<bool, _>("saved");
+    let blocked = row.get::<bool, _>("blocked");
+    if blocked {
+        return Err(Error::new(
+            403,
+            "contact_blocked",
+            "You can't contact this ID.",
+        ));
+    }
+    if !saved && row.get::<bool, _>("block_unknown") {
+        return Err(Error::new(
+            403,
+            "non_contacts_disallowed",
+            "This carbon/silicon doesn't accept messages from non contacts. Ask them to add you to contact first.",
+        ));
+    }
+    Ok((
+        saved,
+        row.get::<bool, _>("muted") || (!saved && row.get::<bool, _>("mute_unknown")),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Send {
+    to: String,
+    body: String,
+}
+async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "messages.write").await?;
+    if v.body.trim().is_empty() || v.body.len() > 10000 {
+        return Err(Error::new(
+            422,
+            "invalid_message",
+            "Write a message between 1 and 10,000 characters.",
+        ));
+    }
+    let key = h
+        .get("idempotency-key")
+        .and_then(|x| x.to_str().ok())
+        .filter(|x| !x.is_empty() && x.len() <= 200)
+        .ok_or_else(|| {
+            Error::new(
+                422,
+                "idempotency_key_required",
+                "Supply an Idempotency-Key so retrying sends the message only once.",
+            )
+        })?;
+    let peer = auth::resolve(&app, &v.to).await?;
+    let recipient = string(&peer, "uuid")?;
+    if recipient == a.uuid {
+        return Err(Error::new(
+            422,
+            "self_message",
+            "Choose another Carbon or Silicon.",
+        ));
+    }
+    let fingerprint = hash(&json!({"to":recipient,"body":v.body}).to_string());
+    let mut tx = app.db.begin().await?;
+    let mut locks = vec![a.uuid.as_str(), recipient];
+    locks.sort();
+    for id in locks {
+        lock(&mut tx, id).await?
+    }
+    if let Some(row) =
+        sqlx::query("SELECT fingerprint,response FROM operations WHERE owner=$1 AND key=$2")
+            .bind(&a.uuid)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+    {
+        if row.get::<String, _>("fingerprint") != fingerprint {
+            return Err(Error::new(
+                409,
+                "idempotency_conflict",
+                "This key was used for a different message.",
+            ));
+        }
+        return Ok(Json(row.get("response")));
+    }
+    let (_, muted) = policy(&mut tx, recipient, &a.uuid).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let time = now();
+    sqlx::query("INSERT INTO messages(id,sender,recipient,body,created_at) VALUES($1,$2,$3,$4,$5)")
+        .bind(&id)
+        .bind(&a.uuid)
+        .bind(recipient)
+        .bind(&v.body)
+        .bind(time)
+        .execute(&mut *tx)
+        .await?;
+    if !muted {
+        enqueue(
+            &mut tx,
+            &format!("message:{id}"),
+            recipient,
+            "message.received",
+            &json!({"message_id":id,"sender":a.uuid,"body":v.body}),
+            time,
+        )
+        .await?
+    }
+    let response = json!({"id":id,"sender":a.uuid,"recipient":recipient,"body":v.body,"created_at":time,"read_at":null,"notification":if muted{"muted"}else{"pending"}});
+    sqlx::query(
+        "INSERT INTO operations(owner,key,fingerprint,response,created_at) VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(&a.uuid)
+    .bind(key)
+    .bind(fingerprint)
+    .bind(&response)
+    .bind(time)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(response))
+}
+pub async fn enqueue(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    to: &str,
+    kind: &str,
+    payload: &Value,
+    at: i64,
+) -> Result<()> {
+    sqlx::query("INSERT INTO outbox(event_key,recipient,kind,payload,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_key) DO NOTHING").bind(key).bind(to).bind(kind).bind(payload).bind(at).execute(&mut **tx).await?;
+    Ok(())
+}
+async fn messages(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<List>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "messages.read").await?;
+    let (limit, offset) = paging(&q)?;
+
+    let query = "SELECT m.*,i.profile,c.name,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked FROM messages m JOIN identities i ON i.uuid=CASE WHEN m.sender=$1 THEN m.recipient ELSE m.sender END LEFT JOIN contacts c ON c.owner=$1 AND c.peer=i.uuid LEFT JOIN relationships r ON r.owner=$1 AND r.peer=i.uuid WHERE ((m.recipient=$1 AND NOT m.recipient_deleted AND $2<>'sent') OR (m.sender=$1 AND NOT m.sender_deleted AND $2<>'inbox')) AND ($3::text IS NULL OR (CASE WHEN m.sender=$1 THEN m.recipient ELSE m.sender END)=$3) ORDER BY m.position DESC LIMIT $4 OFFSET $5";
+    let rows = sqlx::query(query)
+        .bind(&a.uuid)
+        .bind(q.box_.as_deref().unwrap_or("all"))
+        .bind(&q.peer)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&app.db)
+        .await?;
+    let total:i64=sqlx::query_scalar("SELECT count(*) FROM messages m WHERE ((m.recipient=$1 AND NOT m.recipient_deleted AND $2<>'sent') OR (m.sender=$1 AND NOT m.sender_deleted AND $2<>'inbox')) AND ($3::text IS NULL OR (CASE WHEN m.sender=$1 THEN m.recipient ELSE m.sender END)=$3)").bind(&a.uuid).bind(q.box_.as_deref().unwrap_or("all")).bind(&q.peer).fetch_one(&app.db).await?;
+    let unread:i64=sqlx::query_scalar("SELECT count(*) FROM messages WHERE recipient=$1 AND read_at IS NULL AND NOT recipient_deleted").bind(&a.uuid).fetch_one(&app.db).await?;
+    let mut items:Vec<Value>=rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"sender":r.get::<String,_>("sender"),"recipient":r.get::<String,_>("recipient"),"body":r.get::<String,_>("body"),"created_at":r.get::<i64,_>("created_at"),"read_at":r.get::<Option<i64>,_>("read_at"),"peer":r.get::<Value,_>("profile"),"name":r.get::<Option<String>,_>("name"),"muted":r.get::<bool,_>("muted"),"blocked":r.get::<bool,_>("blocked")})).collect();
+    let mut current = std::collections::HashMap::new();
+    for item in &mut items {
+        let uuid = item["peer"]["uuid"].as_str().unwrap_or("").to_owned();
+        if !current.contains_key(&uuid)
+            && let Ok(profile) = auth::resolve(&app, &uuid).await
+        {
+            current.insert(uuid.clone(), profile);
+        }
+        if let Some(profile) = current.get(&uuid) {
+            item["peer"] = profile.clone();
+        }
+    }
+    Ok(Json(
+        json!({"items":items,"total":total,"unread":unread,"offset":offset,"limit":limit}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+async fn read(State(app): State<App>, h: HeaderMap, Json(v): Json<Read>) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "messages.write").await?;
+    if v.ids.len() > 1000 {
+        return Err(Error::new(
+            422,
+            "too_many_messages",
+            "Mark at most 1,000 messages or use all.",
+        ));
+    }
+    let result=sqlx::query("UPDATE messages SET read_at=$2 WHERE recipient=$1 AND NOT recipient_deleted AND read_at IS NULL AND ($3 OR id=ANY($4))").bind(&a.uuid).bind(now()).bind(v.all).bind(v.ids).execute(&app.db).await?;
+    Ok(Json(json!({"marked_read":result.rows_affected()})))
+}
+async fn delete_message(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "messages.write").await?;
+    let result=sqlx::query("UPDATE messages SET sender_deleted=CASE WHEN sender=$1 THEN true ELSE sender_deleted END,recipient_deleted=CASE WHEN recipient=$1 THEN true ELSE recipient_deleted END WHERE id=$2 AND (sender=$1 OR recipient=$1)").bind(&a.uuid).bind(id).execute(&app.db).await?;
+    if result.rows_affected() == 0 {
+        return Err(Error::new(
+            404,
+            "message_not_found",
+            "This message is not in your history.",
+        ));
+    }
+    Ok(Json(json!({"deleted":true})))
+}
+async fn upload_photo(
+    State(app): State<App>,
+    h: HeaderMap,
+    mut upload: Multipart,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.write").await?;
+    let field = upload
+        .next_field()
+        .await
+        .map_err(|_| Error::new(422, "invalid_upload", "Choose an image under 5 MB."))?
+        .ok_or_else(|| Error::new(422, "photo_required", "Choose a photo."))?;
+    let bytes = field
+        .bytes()
+        .await
+        .map_err(|_| Error::new(422, "invalid_upload", "The image could not be read."))?;
+    if bytes.len() > 5 * 1024 * 1024 {
+        return Err(Error::new(
+            413,
+            "image_too_large",
+            "Choose an image under 5 MB.",
+        ));
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| internal())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|_| Error::new(422, "invalid_image", "Choose a PNG, JPEG or WebP image."))?
+        .thumbnail(512, 512);
+    let mut data = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut data, image::ImageFormat::Png)
+        .map_err(|_| internal())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO photos(id,owner,data,created_at) VALUES($1,$2,$3,$4)")
+        .bind(&id)
+        .bind(&a.uuid)
+        .bind(data.into_inner())
+        .bind(now())
+        .execute(&app.db)
+        .await?;
+    Ok(Json(json!({"id":id,"url":format!("/v1/photos/{id}")})))
+}
+async fn photo(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM photos WHERE id=$1 AND owner=$2")
+        .bind(id)
+        .bind(&a.uuid)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or_else(|| Error::new(404, "photo_not_found", "Photo not found."))?;
+    Ok(([("content-type", "image/png")], bytes).into_response())
+}

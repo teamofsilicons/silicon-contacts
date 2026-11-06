@@ -1,0 +1,405 @@
+use super::*;
+use axum::{
+    extract::{Query, Request, State},
+    middleware::Next,
+    response::Redirect,
+    routing::post,
+};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use silicon_accounts_client::{ProofVerification, types::ProofKind};
+use std::collections::HashMap;
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/auth/start", get(start))
+        .route("/auth/callback", get(callback))
+        .route("/v1/auth/slt", post(slt))
+        .route("/v1/auth/logout", post(logout))
+        .route("/v1/me", get(me))
+}
+pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
+    if !matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS") {
+        if let Some(origin) = req.headers().get("origin") {
+            if origin.to_str().ok() != Some(app.config.public_url.as_str()) {
+                return Error::new(403, "invalid_origin", "This origin cannot change Contacts.")
+                    .into_response();
+            }
+        } else if cookie(req.headers(), "sc_session").is_some() {
+            return Error::new(
+                403,
+                "origin_required",
+                "Browser changes require the same origin.",
+            )
+            .into_response();
+        }
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert("x-content-type-options", "nosniff".parse().unwrap());
+    response
+        .headers_mut()
+        .insert("referrer-policy", "no-referrer".parse().unwrap());
+    response
+        .headers_mut()
+        .insert("x-frame-options", "DENY".parse().unwrap());
+    response
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    response
+}
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get("cookie")?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|part| {
+            let (k, v) = part.trim().split_once('=')?;
+            (k == name).then(|| v.to_owned())
+        })
+}
+pub fn session_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| cookie(headers, "sc_session"))
+}
+fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
+    format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{}",
+        if app.config.public_url.starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        }
+    )
+}
+#[derive(Clone)]
+pub struct Actor {
+    pub uuid: String,
+    pub profile: Value,
+}
+// This cache is shared by address books. Never put consented private profile fields in it.
+pub fn public_profile(profile: &Value) -> Value {
+    let mut result = serde_json::Map::new();
+    for key in ["uuid", "id", "kind", "display_name", "pfp_url", "status"] {
+        if let Some(value) = profile.get(key) {
+            result.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(result)
+}
+pub async fn identity(app: &App, profile: &Value) -> Result<()> {
+    let uuid = string(profile, "uuid")?;
+    let id = string(profile, "id")?;
+    let tz = profile["timezone"].as_str().unwrap_or("UTC");
+    sqlx::query("INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END,updated_at=$5").bind(uuid).bind(id).bind(public_profile(profile)).bind(tz).bind(now()).bind(profile.get("timezone").is_some()).execute(&app.db).await?;
+    sqlx::query("INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(uuid)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+pub async fn resolve(app: &App, id: &str) -> Result<Value> {
+    let p = if id.starts_with("c:") || id.starts_with("si:") {
+        app.app().lookup_by_id(id).await?
+    } else {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."));
+        }
+        app.app().lookup(id).await?
+    };
+    if p.status == "deleted" || p.id.is_empty() {
+        return Err(Error::new(
+            404,
+            "account_not_found",
+            "That account is no longer available.",
+        ));
+    }
+    let v = serde_json::to_value(p).map_err(|_| internal())?;
+    identity(app, &v).await?;
+    Ok(v)
+}
+pub async fn tokens(app: &App, session_hash: &str) -> Result<Value> {
+    let mut tx = app.db.begin().await?;
+    let row =
+        sqlx::query("SELECT tokens,expires_at,revoked FROM sessions WHERE hash=$1 FOR UPDATE")
+            .bind(session_hash)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
+    if row.get::<bool, _>("revoked") {
+        return Err(Error::new(
+            401,
+            "session_expired",
+            "Sign in again to continue.",
+        ));
+    }
+    let mut v = app.unseal(row.get("tokens"))?;
+    let mut expires = row.get::<i64, _>("expires_at");
+    for _ in 0..3 {
+        if expires > now() + 60 {
+            break;
+        }
+        let refresh = string(&v, "refresh_token")?;
+        let response = app
+            .app()
+            .refresh_with_key(refresh, &format!("contacts-refresh:{}", hash(refresh)))
+            .await?;
+        v = serde_json::to_value(response).map_err(|_| internal())?;
+        expires = expiry(&v);
+        sqlx::query("UPDATE sessions SET tokens=$2,expires_at=$3 WHERE hash=$1")
+            .bind(session_hash)
+            .bind(app.seal(&v)?)
+            .bind(expires)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if expires <= now() {
+        return Err(Error::new(
+            503,
+            "refresh_pending",
+            "Your session is recovering. Please retry.",
+        ));
+    }
+    Ok(v)
+}
+fn expiry(v: &Value) -> i64 {
+    v["access_token_expires_at"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|x| x.timestamp())
+        .unwrap_or(now() + v["expires_in"].as_i64().unwrap_or(0))
+}
+pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
+    if let Some(proof) = h
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Proof "))
+    {
+        match app.app().verify_proof(proof).await? {
+            ProofVerification::Valid(p)
+                if p.kind == ProofKind::UserVerification
+                    && p.receiving_app.app_id == app.config.app_id
+                    && p.scopes.iter().any(|s| s == scope) =>
+            {
+                let user = p.user.ok_or_else(|| {
+                    Error::new(
+                        403,
+                        "invalid_proof",
+                        "A user verification proof is required.",
+                    )
+                })?;
+                let profile = resolve(app, &user.uuid).await?;
+                return Ok(Actor {
+                    uuid: user.uuid,
+                    profile,
+                });
+            }
+            _ => {
+                return Err(Error::new(
+                    403,
+                    "insufficient_scope",
+                    format!("A valid OBO proof with {scope} is required."),
+                ));
+            }
+        }
+    }
+    let token = session_token(h)
+        .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
+    let value = tokens(app, &hash(&token)).await?;
+    let access = string(&value, "access_token")?;
+    if !app.app().introspect(access).await?.active {
+        return Err(Error::new(
+            401,
+            "session_expired",
+            "Your Accounts session has ended. Sign in again.",
+        ));
+    }
+    let info = app.app().userinfo(access).await?;
+    let timezone = info
+        .account
+        .timezone
+        .clone()
+        .unwrap_or_else(|| "UTC".into());
+    let mut profile = serde_json::to_value(info.account).map_err(|_| internal())?;
+    profile["timezone"] = json!(timezone);
+    identity(app, &profile).await?;
+    Ok(Actor {
+        uuid: string(&profile, "uuid")?.into(),
+        profile,
+    })
+}
+async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
+    let info = app.app().userinfo(string(v, "access_token")?).await?;
+    let timezone = info
+        .account
+        .timezone
+        .clone()
+        .unwrap_or_else(|| "UTC".into());
+    let mut profile = serde_json::to_value(info.account).map_err(|_| internal())?;
+    profile["timezone"] = json!(timezone);
+    identity(app, &profile).await?;
+    sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(hash) DO NOTHING").bind(hash(token)).bind(string(&profile,"uuid")?).bind(app.seal(v)?).bind(now()).bind(expiry(v)).execute(&app.db).await?;
+    let revoked: bool = sqlx::query_scalar("SELECT revoked FROM sessions WHERE hash=$1")
+        .bind(hash(token))
+        .fetch_one(&app.db)
+        .await?;
+    if revoked {
+        return Err(Error::new(
+            401,
+            "session_expired",
+            "This sign-in has ended. Obtain a new short-lived token.",
+        ));
+    }
+    Ok(())
+}
+async fn start(State(app): State<App>) -> Result<Response> {
+    let state = random();
+    let verifier = random();
+    let token = random();
+    sqlx::query(
+        "INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at) VALUES($1,$2,$3,$4)",
+    )
+    .bind(hash(&state))
+    .bind(app.seal(&json!({"verifier":verifier}))?)
+    .bind(app.seal(&json!({"token":token}))?)
+    .bind(now())
+    .execute(&app.db)
+    .await?;
+    let mut url = url::Url::parse(&format!(
+        "{}/authorize",
+        app.config.accounts_url.trim_end_matches('/')
+    ))
+    .map_err(|_| internal())?;
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", app.config.app_id.as_str()),
+        (
+            "redirect_uri",
+            &format!("{}/auth/callback", app.config.public_url),
+        ),
+        ("response_type", "code"),
+        ("scope", "profile timezone"),
+        ("state", state.as_str()),
+        (
+            "code_challenge",
+            &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+        ),
+        ("code_challenge_method", "S256"),
+    ]);
+    let mut r = Redirect::to(url.as_str()).into_response();
+    r.headers_mut().insert(
+        "set-cookie",
+        set_cookie(&app, "sc_login", &state, 600)
+            .parse()
+            .map_err(|_| internal())?,
+    );
+    Ok(r)
+}
+async fn callback(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response> {
+    let state = q
+        .get("state")
+        .ok_or_else(|| Error::new(400, "invalid_state", "Restart sign-in."))?;
+    if cookie(&h, "sc_login").as_deref() != Some(state) {
+        return Err(Error::new(
+            400,
+            "invalid_state",
+            "This sign-in belongs to another browser. Restart sign-in.",
+        ));
+    }
+    let mut tx = app.db.begin().await?;
+    let row =
+        sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2 FOR UPDATE")
+            .bind(hash(state))
+            .bind(now() - 600)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| {
+                Error::new(400, "expired_state", "This sign-in expired. Start again.")
+            })?;
+    let saved = app.unseal(row.get("session_token"))?;
+    let token = string(&saved, "token")?;
+    if !row.get::<bool, _>("finished") {
+        let code = q.get("code").ok_or_else(|| {
+            Error::new(
+                400,
+                "sign_in_cancelled",
+                "Sign-in was cancelled. Please try again.",
+            )
+        })?;
+        let verifier = app.unseal(row.get("verifier"))?;
+        let response = app
+            .app()
+            .exchange_code_with_key(
+                code,
+                &format!("{}/auth/callback", app.config.public_url),
+                Some(string(&verifier, "verifier")?),
+                &format!("contacts-code:{}", hash(code)),
+            )
+            .await?;
+        store_session(
+            &app,
+            token,
+            &serde_json::to_value(response).map_err(|_| internal())?,
+        )
+        .await?;
+        sqlx::query("UPDATE oauth_flows SET finished=true WHERE state_hash=$1")
+            .bind(hash(state))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let mut r = Redirect::to("/").into_response();
+    r.headers_mut().append(
+        "set-cookie",
+        set_cookie(&app, "sc_session", token, 77_760_000)
+            .parse()
+            .map_err(|_| internal())?,
+    );
+    Ok(r)
+}
+async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Value>> {
+    let slt = string(&body, "slt")?;
+    let response = app
+        .app()
+        .exchange_slt_with_key(slt, &format!("contacts-slt:{}", hash(slt)))
+        .await?;
+    let value = serde_json::to_value(response).map_err(|_| internal())?;
+    // A lost CLI response recovers the same opaque session, never a second refresh-token owner.
+    let token = hash(&format!("{}:{slt}", STANDARD.encode(&app.config.key)));
+    store_session(&app, &token, &value).await?;
+    Ok(Json(
+        json!({"session_token":token,"account":value["account"]}),
+    ))
+}
+async fn me(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let a = actor(&app, &h, "contacts.read").await?;
+    Ok(Json(
+        json!({"account":a.profile,"app_id":app.config.app_id}),
+    ))
+}
+async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+    let token = session_token(&h)
+        .ok_or_else(|| Error::new(401, "sign_in_required", "No session to sign out."))?;
+    let v = tokens(&app, &hash(&token)).await?;
+    app.app().revoke(string(&v, "access_token")?).await?;
+    sqlx::query("UPDATE sessions SET revoked=true WHERE hash=$1")
+        .bind(hash(&token))
+        .execute(&app.db)
+        .await?;
+    let mut r = Json(json!({"signed_out":true})).into_response();
+    r.headers_mut().insert(
+        "set-cookie",
+        set_cookie(&app, "sc_session", "", 0)
+            .parse()
+            .map_err(|_| internal())?,
+    );
+    Ok(r)
+}
