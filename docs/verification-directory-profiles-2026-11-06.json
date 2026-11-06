@@ -1,0 +1,34 @@
+{
+  "app": "contacts",
+  "revision": "f25331f4dd51637640bd3ff67461ecf20d9794be",
+  "binary": "contacts-api",
+  "sha256": "6d4a14e1a7a9f29d24b02da58059b1966a6fbcaa4a0b6e5520127afa8cc0c33c",
+  "baseline": "dfb5ba31143cafc7264b4816ab842fd9b9d7aad6",
+  "bucket": "silicon-contacts-production-backups-iqixszwqmy22",
+  "database": "contacts",
+  "health": "passed",
+  "release": "contacts-directory-f25331f4dd51-6d4a14e1a7a9",
+  "grant": false,
+  "backup_key": "backups/predeploy-directory-20261106T171844Z.dump",
+  "backup_sha256": "be027f09cdf95e4e0288d66da4bfff5443712e4608086da622dad1c9334a9759",
+  "unchanged_runtime_tree_sha256": "08fd7d20c21c6d6a89a01cfd7e0bf5ecd03a361282e1f1e13818480515a048c3",
+  "verified_at": "2026-11-06T17:18:46.852363+00:00",
+  "ssm_command_id": "781eb02f-da91-41ea-8697-1201a626ccbd",
+  "instance_id": "i-05dcb4182d315254b",
+  "pull_request": "https://github.com/teamofsilicons/silicon-contacts/pull/1",
+  "profile_directory_app_ids": [
+    "silicon-contacts"
+  ],
+  "local_checks": {
+    "accounts_api": 72,
+    "accounts_config": 29,
+    "contacts_http_postgres_cli": 75
+  },
+  "live_browser": {
+    "identity": "si:saket-agents",
+    "account_name_and_photo_rendered": true,
+    "saved_name_prefilled": true,
+    "private_fields_blank": true,
+    "contact_saved": false
+  }
+}
