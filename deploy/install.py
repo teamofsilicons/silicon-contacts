@@ -19,13 +19,19 @@ def sql(query):
 def install(a):
     if os.geteuid()!=0 or not re.fullmatch(r'[0-9a-f]{40}',a.revision):raise ValueError('Root and full source revision required')
     if not re.fullmatch(r'[a-z0-9.-]+',a.bucket) or not re.fullmatch(r'[a-z0-9-]+',a.region):raise ValueError('Invalid bucket or region')
+    digest=hashlib.sha256()
     with open(a.archive,'rb') as f:
-        if hashlib.file_digest(f,'sha256').hexdigest()!=a.sha256:raise ValueError('Archive checksum mismatch')
+        for chunk in iter(lambda:f.read(1024*1024),b''):digest.update(chunk)
+    if digest.hexdigest()!=a.sha256:raise ValueError('Archive checksum mismatch')
     run('cloud-init','status','--wait')
     release=Path('/opt/contacts/releases')/a.revision
     if release.exists():raise ValueError('Immutable release already exists')
     release.mkdir(parents=True)
-    with tarfile.open(a.archive) as t:t.extractall(release,filter='data')
+    with tarfile.open(a.archive) as t:
+        for member in t.getmembers():
+            if not (member.isfile() or member.isdir()) or member.name.startswith('/') or '..' in Path(member.name).parts:
+                raise ValueError('Unsafe release archive member')
+        t.extractall(release)
     if json.loads((release/'build.json').read_text())['revision']!=a.revision:raise ValueError('Source revision mismatch')
     run('chmod','-R','a+rX',str(release))
     run('chmod','755','/opt/contacts','/opt/contacts/releases')
@@ -64,6 +70,7 @@ def install(a):
         raise
 
 def activate(a):
+    run('install','-d','-m','755','/etc/contacts-caddy')
     write('/etc/systemd/system/contacts-api.service','''[Unit]
 Description=Silicon Contacts API and frontend
 After=network-online.target postgresql.service
