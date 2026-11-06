@@ -1,14 +1,16 @@
 """Loopback-only Accounts and Ting protocol fixtures. No Contacts authentication bypass."""
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse,parse_qs,urlencode,unquote
-import json,time,uuid,hashlib,base64,html,threading,copy
+import json,time,uuid,hashlib,base64,html,threading,copy,os
 from datetime import datetime,timezone,timedelta
 ACCOUNTS={
  'alice':{'uuid':'11111111-1111-4111-8111-111111111111','id':'c:alice','display_name':'Alice Morgan','kind':'carbon','timezone':'Asia/Kolkata'},
  'bob':{'uuid':'22222222-2222-4222-8222-222222222222','id':'si:bob','display_name':'Bob Assistant','kind':'silicon','timezone':'UTC'},
  'eve':{'uuid':'33333333-3333-4333-8333-333333333333','id':'c:eve','display_name':'Eve Chen','kind':'carbon'},
 }
+ACCOUNTS['outsider']={'uuid':'44444444-4444-4444-8444-444444444444','id':'c:outsider','display_name':'Not Signed In','pfp_url':'https://accounts.example.test/v1/photos/outsider','kind':'carbon'}
 DEFAULT_ACCOUNTS=copy.deepcopy(ACCOUNTS)
+DIRECTORY=False
 EXPIRE_REFRESH=False
 TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();FAIL_TING=False;LOCK=threading.RLock()
 def issue(who):
@@ -41,16 +43,17 @@ class Handler(BaseHTTPRequestHandler):
    return self.respond(200,profile(who)) if who else self.fail(401,'invalid_token')
   if p.startswith('/v1/accounts/'):
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
-   return self.respond(200,{k:v for k,v in profile(who).items() if k in ['uuid','id','kind','status']}) if who else self.fail(404,'account_not_found')
+   return self.respond(200,{k:v for k,v in profile(who).items() if k in (['uuid','id','kind','status','display_name','pfp_url'] if DIRECTORY else ['uuid','id','kind','status'])}) if who else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
  def do_POST(self):
-  global FAIL_TING,EXPIRE_REFRESH
+  global FAIL_TING,EXPIRE_REFRESH,DIRECTORY
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
    for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS]:store.clear()
-   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;EXPIRE_REFRESH=False
+   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;EXPIRE_REFRESH=False;DIRECTORY=False
    return self.respond(200,{'ok':True})
+  if p=='/test/directory':DIRECTORY=body['enabled'];return self.respond(200,{'ok':True})
   if p=='/test/expire-refresh':EXPIRE_REFRESH=True;return self.respond(200,{'ok':True})
   if p=='/test/ting':FAIL_TING=body['fail'];return self.respond(200,{'ok':True})
   if p=='/test/profile':ACCOUNTS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
@@ -95,4 +98,4 @@ class Handler(BaseHTTPRequestHandler):
   self.fail(404,'not_found')
 if __name__=='__main__':
  print('Accounts and Ting fixtures listening on 127.0.0.1:8797',flush=True)
- ThreadingHTTPServer(('127.0.0.1',8797),Handler).serve_forever()
+ ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('CONTACTS_TEST_FIXTURE_PORT','8797'))),Handler).serve_forever()
