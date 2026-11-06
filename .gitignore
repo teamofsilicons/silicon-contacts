@@ -9,3 +9,6 @@ web/test-results/
 web/playwright-report/
 artifacts/
 *.tsbuildinfo
+/dist/
+__pycache__/
+*.pyc

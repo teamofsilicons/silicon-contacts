@@ -1,0 +1,75 @@
+name: Build and verify release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: macos-14
+            target: macos-aarch64
+          - os: windows-latest
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python scripts/package-cli.py --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+  production:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.33.0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+      - name: Install the glibc-compatible linker
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install ziglang==0.13.0
+          echo "$RUNNER_TEMP/zig-venv/lib/python3.12/site-packages/ziglang" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --version 0.23.4 --locked
+      - name: Build API and frontend
+        run: |
+          cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.34 -p silicon-contacts-server --bin contacts-api
+          cd web
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Verify Caddy and package production release
+        run: |
+          mkdir -p artifacts/production
+          cd artifacts/production
+          curl -fsSLO https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_arm64.tar.gz
+          curl -fsSLO https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_checksums.txt
+          grep ' caddy_2.11.7_linux_arm64.tar.gz$' caddy_2.11.7_checksums.txt | sha512sum -c -
+          cd ../..
+          python3 deploy/package.py
+          file target/aarch64-unknown-linux-gnu/release/contacts-api
+          ldd target/aarch64-unknown-linux-gnu/release/contacts-api
+      - uses: actions/upload-artifact@v4
+        with:
+          name: contacts-production-${{ github.sha }}
+          path: |
+            artifacts/production/*.tar.gz
+            artifacts/production/release.json
