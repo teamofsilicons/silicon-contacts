@@ -52,7 +52,7 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact.
 
-Account objects in shared contacts, relationships and messages contain public identity fields only. Optional private fields granted to Contacts by Accounts are never copied to another person's address book. Saved contact details are always the owner's own fields.
+Account objects contain public identifiers plus the display name and picture that Accounts permits Contacts to read. Basic app-level identity lookups omit names/photos, so Contacts reads these two fields from its Accounts user-base entry only while that membership is active with the profile grant. Missing membership, removed access or a missing profile grant clears the Accounts picture. Email, phone, timezone and other private membership fields are never copied to another person's address book. Saved contact details are always the owner's own fields. A saved custom photo takes precedence; if it fails to load, the UI tries the permitted Accounts photo before initials.
 
 ## Messages and policy
 

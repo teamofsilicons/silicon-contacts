@@ -51,6 +51,17 @@ def main():
  saved=ok('/v1/contacts',a,'POST',contact)
  check(saved['trust']==255 and saved['birthday_year'] is None,'full custom trust and yearless leap-day birthday persist')
  check(ok('/v1/contacts',b)['items']==[],'contact save is private and one-way')
+ photo_url='https://accounts.example.test/v1/photos/bob'
+ ok('/test/profile',method='POST',body={'who':'bob','changes':{'pfp_url':photo_url}},base=FIXTURE)
+ looked_up=ok('/v1/lookup?q=si:bob',a)
+ check(looked_up['pfp_url']==photo_url and looked_up['display_name']=='Bob Assistant','thin Accounts identity lookup is enriched from consented app profile')
+ check(ok('/v1/contacts',a)['items'][0]['account']['pfp_url']==photo_url,'saved contact uses current Accounts profile picture')
+ ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'access_removed'}},base=FIXTURE)
+ check(ok('/v1/lookup?q=si:bob',a)['pfp_url']=='','removed app access clears the Accounts profile picture')
+ ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'active','granted_scopes':[]}},base=FIXTURE)
+ check(ok('/v1/lookup?q=si:bob',a)['pfp_url']=='','profile fields require the profile grant')
+ ok('/test/member',method='POST',body={'who':'bob','changes':{'granted_scopes':['profile','timezone']}},base=FIXTURE)
+
  ok('/test/profile',method='POST',body={'who':'alice','changes':{'email':'private@example.test','phone':'+10000000000'}},base=FIXTURE)
  ok('/v1/relationships/'+ALICE,b,'PUT',{'muted':True})
  ok('/v1/me',a)

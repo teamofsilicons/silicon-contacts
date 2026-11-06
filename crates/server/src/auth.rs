@@ -103,7 +103,7 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     Ok(())
 }
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
-    let p = if id.starts_with("c:") || id.starts_with("si:") {
+    let mut p = if id.starts_with("c:") || id.starts_with("si:") {
         app.app().lookup_by_id(id).await?
     } else {
         if uuid::Uuid::parse_str(id).is_err() {
@@ -117,6 +117,23 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
             "account_not_found",
             "That account is no longer available.",
         ));
+    }
+    // App-level identity lookups deliberately omit names and pictures. Read the
+    // consented profile from this app's user base, never a first-party session.
+    p.display_name.clear();
+    p.pfp_url.clear();
+    match app.app().user(&p.uuid).await {
+        Ok(member)
+            if member.uuid == p.uuid
+                && member.status == "active"
+                && member.granted_scopes.iter().any(|scope| scope == "profile") =>
+        {
+            p.display_name = member.display_name;
+            p.pfp_url = member.pfp_url.unwrap_or_default();
+        }
+        Ok(_) => {}
+        Err(error) if error.status() == Some(404) => {}
+        Err(error) => return Err(error.into()),
     }
     let v = serde_json::to_value(p).map_err(|_| internal())?;
     identity(app, &v).await?;

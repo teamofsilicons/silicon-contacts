@@ -66,16 +66,23 @@ function Avatar({
   name?: string;
   large?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
-  const src = photo ? `/v1/photos/${photo}` : account.pfp_url;
-  useEffect(() => setFailed(false), [src]);
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const src = [photo ? `/v1/photos/${photo}` : null, account.pfp_url].find(
+    (source): source is string => !!source && !failedSources.includes(source),
+  );
+  useEffect(() => setFailedSources([]), [photo, account.pfp_url]);
   return (
     <span
       className={`avatar ${large ? "large" : ""} ${account.kind}`}
       aria-hidden="true"
     >
-      {src && !failed ? (
-        <img src={src} alt="" onError={() => setFailed(true)} />
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSources((failed) => [...failed, src])}
+        />
       ) : (
         <span>
           {(name || account.display_name || account.id)
@@ -430,7 +437,10 @@ function App() {
                   {allRelations.length ? (
                     allRelations.map((r) => (
                       <div className="restriction" key={r.uuid}>
-                        <Avatar account={r.account} />
+                        <Avatar
+                          account={r.account}
+                          photo={saved(r.uuid)?.photo_id}
+                        />
                         <div className="row-label">
                           <strong className={r.blocked ? "blocked" : ""}>
                             {r.name || r.account.id}
@@ -478,6 +488,7 @@ function App() {
                   key={threadId}
                   account={account}
                   peer={threadPeer}
+                  photo={contactPeer?.photo_id}
                   name={contactPeer?.name || activeThread?.name || undefined}
                   saved={!!contactPeer}
                   relation={related(threadId)}
@@ -1164,6 +1175,7 @@ function ContactEditor({
 function Thread({
   account,
   peer,
+  photo,
   name,
   saved,
   relation,
@@ -1177,6 +1189,7 @@ function Thread({
 }: {
   account: Account;
   peer?: Account;
+  photo?: string | null;
   name?: string;
   saved: boolean;
   relation?: Relation;
@@ -1270,7 +1283,7 @@ function Thread({
       <div className="thread-header">
         {peer ? (
           <>
-            <Avatar account={peer} />
+            <Avatar account={peer} photo={photo} />
             <div className="row-label">
               <h1 className={relation?.blocked ? "blocked" : ""}>
                 {name || peer.id}

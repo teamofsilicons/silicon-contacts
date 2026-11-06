@@ -10,12 +10,13 @@ ACCOUNTS={
 }
 DEFAULT_ACCOUNTS=copy.deepcopy(ACCOUNTS)
 EXPIRE_REFRESH=False
-TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};SUBS=set();FAIL_TING=False;LOCK=threading.RLock()
+TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();FAIL_TING=False;LOCK=threading.RLock()
 def issue(who):
  token='test_access_'+uuid.uuid4().hex;refresh='test_refresh_'+uuid.uuid4().hex
  TOKENS[token]=who;REFRESH[refresh]=who
+ MEMBERS.setdefault(who,{'status':'active','granted_scopes':['profile','timezone']})
  return {'access_token':token,'refresh_token':refresh,'expires_in':1800,'access_token_expires_at':(datetime.now(timezone.utc)+timedelta(seconds=1800)).isoformat(),'token_type':'Bearer','account':profile(who)}
-def profile(who):return {**ACCOUNTS[who],'pfp_url':'','status':'active','membership_id':'silicon-contacts:'+ACCOUNTS[who]['uuid'],'version':1}
+def profile(who):return {'pfp_url':'',**ACCOUNTS[who],'status':'active','membership_id':'silicon-contacts:'+ACCOUNTS[who]['uuid'],'version':1}
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def respond(self,status,value):
@@ -32,24 +33,28 @@ class Handler(BaseHTTPRequestHandler):
    self.send_response(302);self.send_header('location',q['redirect_uri'][0]+'?'+urlencode({'code':code,'state':q['state'][0]}));self.end_headers();return
   if p=='/test/events':return self.respond(200,list(EVENTS.values()))
   if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS)})
+  if p.startswith('/v1/apps/silicon-contacts/users/'):
+   needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle),None)
+   return self.respond(200,{**profile(who),**MEMBERS[who]}) if who in MEMBERS else self.fail(404,'user_not_found')
   if p=='/v1/userinfo':
    who=TOKENS.get(self.headers.get('authorization','').removeprefix('Bearer '))
    return self.respond(200,profile(who)) if who else self.fail(401,'invalid_token')
   if p.startswith('/v1/accounts/'):
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
-   return self.respond(200,profile(who)) if who else self.fail(404,'account_not_found')
+   return self.respond(200,{k:v for k,v in profile(who).items() if k in ['uuid','id','kind','status']}) if who else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
  def do_POST(self):
   global FAIL_TING,EXPIRE_REFRESH
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
-   for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,SUBS]:store.clear()
+   for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS]:store.clear()
    ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;EXPIRE_REFRESH=False
    return self.respond(200,{'ok':True})
   if p=='/test/expire-refresh':EXPIRE_REFRESH=True;return self.respond(200,{'ok':True})
   if p=='/test/ting':FAIL_TING=body['fail'];return self.respond(200,{'ok':True})
   if p=='/test/profile':ACCOUNTS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
+  if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
    token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':'test-notes'},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']),'scopes':body['scopes']};return self.respond(200,{'token':token})
   if p=='/test/revoke-proof':PROOFS.pop(body['token'],None);return self.respond(200,{'ok':True})
