@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "reqwest",
  "serde",
@@ -2678,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "anyhow",

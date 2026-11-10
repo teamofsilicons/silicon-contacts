@@ -173,13 +173,23 @@ impl Client {
             .await
     }
     pub async fn send(&self, to: &str, body: &str, key: &str) -> Result<Value> {
-        self.request(
-            "POST",
-            "/v1/messages",
-            Some(json!({"to":to,"body":body})),
-            Some(key),
-        )
-        .await
+        self.send_with_session(to, body, key, None).await
+    }
+    /// Optionally send an acceptance confirmation to the caller's Ting session.
+    /// Recipient delivery remains account-wide. Replays retain the first target.
+    pub async fn send_with_session(
+        &self,
+        to: &str,
+        body: &str,
+        key: &str,
+        session_id: Option<&str>,
+    ) -> Result<Value> {
+        let mut request = json!({"to":to,"body":body});
+        if let Some(session_id) = session_id {
+            request["session_id"] = session_id.into();
+        }
+        self.request("POST", "/v1/messages", Some(request), Some(key))
+            .await
     }
     pub async fn read(&self, ids: &[String], all: bool) -> Result<Value> {
         self.request(

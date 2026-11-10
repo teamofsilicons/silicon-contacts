@@ -1,16 +1,36 @@
 """Loopback-only Accounts and Ting protocol fixtures. No Contacts authentication bypass."""
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse,parse_qs,urlencode,unquote
-import json,time,uuid,hashlib,base64,html,threading,copy
+import json,time,uuid,hashlib,base64,html,threading,copy,re,os
 from datetime import datetime,timezone,timedelta
 ACCOUNTS={
  'alice':{'uuid':'11111111-1111-4111-8111-111111111111','id':'c:alice','display_name':'Alice Morgan','kind':'carbon','timezone':'Asia/Kolkata'},
  'bob':{'uuid':'22222222-2222-4222-8222-222222222222','id':'si:bob','display_name':'Bob Assistant','kind':'silicon','timezone':'UTC'},
  'eve':{'uuid':'33333333-3333-4333-8333-333333333333','id':'c:eve','display_name':'Eve Chen','kind':'carbon'},
 }
+ACCOUNTS['outsider']={'uuid':'44444444-4444-4444-8444-444444444444','id':'c:outsider','display_name':'Not Signed In','pfp_url':'https://accounts.example.test/v1/photos/outsider','kind':'carbon'}
 DEFAULT_ACCOUNTS=copy.deepcopy(ACCOUNTS)
+DIRECTORY=False
 EXPIRE_REFRESH=False
-TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();FAIL_TING=False;LOCK=threading.RLock()
+TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();TYPES={};RECEIVERS={};DELIVERIES={};FAIL_TING=False;FAIL_HISTORY=False;LOCK=threading.RLock()
+def valid_type(name):return isinstance(name,str) and re.fullmatch(r'silicon-contacts\.[A-Za-z0-9]+',name) is not None
+def matches_schema(value,schema):
+ # The fixture implements the JSON Schema keywords used by Contacts' catalog.
+ # Unknown keywords fail rather than silently weakening the contract.
+ if isinstance(schema,bool):return schema
+ if set(schema)-{'type','properties','required','additionalProperties','minLength','minimum','pattern','enum'}:return False
+ if 'enum' in schema and value not in schema['enum']:return False
+ types=schema.get('type',[]);types=[types] if isinstance(types,str) else types
+ kind='null' if value is None else 'boolean' if isinstance(value,bool) else 'integer' if isinstance(value,int) else 'string' if isinstance(value,str) else 'object' if isinstance(value,dict) else 'array'
+ if types and kind not in types:return False
+ if isinstance(value,dict):
+  props=schema.get('properties',{})
+  if any(k not in value for k in schema.get('required',[])):return False
+  if schema.get('additionalProperties') is False and set(value)-set(props):return False
+  if any(not matches_schema(v,props[k]) for k,v in value.items() if k in props):return False
+ if isinstance(value,str) and (len(value)<schema.get('minLength',0) or ('pattern' in schema and not re.search(schema['pattern'],value))):return False
+ if kind=='integer' and value<schema.get('minimum',value):return False
+ return True
 def issue(who):
  token='test_access_'+uuid.uuid4().hex;refresh='test_refresh_'+uuid.uuid4().hex
  TOKENS[token]=who;REFRESH[refresh]=who
@@ -32,6 +52,8 @@ class Handler(BaseHTTPRequestHandler):
    code='code_'+uuid.uuid4().hex;CODES[code]={'who':q['who'][0],'challenge':q['code_challenge'][0],'redirect':q['redirect_uri'][0]}
    self.send_response(302);self.send_header('location',q['redirect_uri'][0]+'?'+urlencode({'code':code,'state':q['state'][0]}));self.end_headers();return
   if p=='/test/events':return self.respond(200,list(EVENTS.values()))
+  if p=='/test/types':return self.respond(200,list(TYPES.values()))
+  if p=='/test/deliveries':return self.respond(200,DELIVERIES.get(q['session_id'][0],[]))
   if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS)})
   if p.startswith('/v1/apps/silicon-contacts/users/'):
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle),None)
@@ -41,18 +63,22 @@ class Handler(BaseHTTPRequestHandler):
    return self.respond(200,profile(who)) if who else self.fail(401,'invalid_token')
   if p.startswith('/v1/accounts/'):
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
-   return self.respond(200,{k:v for k,v in profile(who).items() if k in ['uuid','id','kind','status']}) if who else self.fail(404,'account_not_found')
+   return self.respond(200,{k:v for k,v in profile(who).items() if k in (['uuid','id','kind','status','display_name','pfp_url'] if DIRECTORY else ['uuid','id','kind','status'])}) if who else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
  def do_POST(self):
-  global FAIL_TING,EXPIRE_REFRESH
+  global FAIL_TING,FAIL_HISTORY,EXPIRE_REFRESH,DIRECTORY
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
-   for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS]:store.clear()
-   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;EXPIRE_REFRESH=False
+   for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES]:store.clear()
+   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;FAIL_HISTORY=False;EXPIRE_REFRESH=False;DIRECTORY=False
    return self.respond(200,{'ok':True})
+  if p=='/test/directory':DIRECTORY=body['enabled'];return self.respond(200,{'ok':True})
   if p=='/test/expire-refresh':EXPIRE_REFRESH=True;return self.respond(200,{'ok':True})
-  if p=='/test/ting':FAIL_TING=body['fail'];return self.respond(200,{'ok':True})
+  if p=='/test/ting':FAIL_TING=body.get('fail',FAIL_TING);FAIL_HISTORY=body.get('history_fail',FAIL_HISTORY);return self.respond(200,{'ok':True})
+  if p=='/test/seed-event':EVENTS[body['key']]=body;return self.respond(200,{'ok':True})
+  if p=='/test/receiver':RECEIVERS[body['session_id']]=body['owner'];DELIVERIES.setdefault(body['session_id'],[]);return self.respond(200,{'ok':True})
+  if p=='/test/close-receiver':RECEIVERS.pop(body['session_id'],None);return self.respond(200,{'ok':True})
   if p=='/test/profile':ACCOUNTS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
@@ -85,14 +111,35 @@ class Handler(BaseHTTPRequestHandler):
    return self.respond(200,{})
   if p=='/v1/proofs/verify':return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
   if p in ['/v1/proofs/app-verification','/v1/proofs/user-verification']:return self.respond(200,{'proof_token':'sap_fixture','scopes':body['scopes']})
-  if p.endswith('/types'):return self.respond(201,{})
+  if p.endswith('/types'):
+   if not valid_type(body.get('type')) or not isinstance(body.get('schema'),(dict,bool)) or not body.get('description'):return self.fail(422,'invalid_request')
+   if body['type'] in TYPES:return self.respond(200,TYPES[body['type']]) if TYPES[body['type']]==body else self.fail(409,'type_exists')
+   TYPES[body['type']]=body;return self.respond(201,{})
   if p=='/v1/subscriptions':SUBS.add(body['for']);return self.respond(201,{})
+  if p=='/v1/sent/query':
+   if FAIL_HISTORY:return self.fail(503,'temporarily_unavailable')
+   if 'type' in body and not valid_type(body['type']):return self.fail(422,'invalid_request')
+   events=[{**v,'id':'msg_'+hashlib.sha256(k.encode()).hexdigest()} for k,v in reversed(list(EVENTS.items()))]
+   if 'id' in body:
+    event=next((v for v in events if v['id']==body['id']),None)
+    return self.respond(200,event) if event else self.fail(404,'not_found')
+   events=[v for v in events if v['for']==body['for'] and ('type' not in body or v['type']==body['type'])]
+   start=int(body.get('cursor',0));end=start+body['limit']
+   return self.respond(200,{'items':[{k:v for k,v in event.items() if k not in ['data','metadata']} for event in events[start:end]],'next_cursor':str(end) if end<len(events) else None})
   if p=='/v1/tings':
    if FAIL_TING:return self.fail(503,'temporarily_unavailable')
-   if body['for'] not in SUBS:return self.fail(403,'not_subscribed')
+   if not valid_type(body.get('type')):return self.fail(422,'invalid_request')
    if body['key'] in EVENTS and EVENTS[body['key']]!=body:return self.fail(409,'idempotency_conflict')
-   EVENTS[body['key']]=body;return self.respond(201,{'accepted':True})
+   if body['key'] in EVENTS:return self.respond(200,{'accepted':True})
+   if 'session_id' in body and RECEIVERS.get(body['session_id'])!=body['for']:return self.fail(409,'session_gone')
+   if body['for'] not in SUBS:return self.fail(403,'not_subscribed')
+   if body['type'] not in TYPES:return self.fail(404,'not_found')
+   if not matches_schema(body['data'],TYPES[body['type']]['schema']):return self.fail(422,'invalid_request')
+   EVENTS[body['key']]=body
+   for session_id,owner in list(RECEIVERS.items()):
+    if owner==body['for'] and ('session_id' not in body or body['session_id']==session_id):DELIVERIES[session_id].append(body)
+   return self.respond(201,{'accepted':True})
   self.fail(404,'not_found')
 if __name__=='__main__':
  print('Accounts and Ting fixtures listening on 127.0.0.1:8797',flush=True)
- ThreadingHTTPServer(('127.0.0.1',8797),Handler).serve_forever()
+ ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('CONTACTS_TEST_FIXTURE_PORT','8797'))),Handler).serve_forever()

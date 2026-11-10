@@ -39,6 +39,8 @@ Take an encrypted database snapshot before applying migrations and rehearse rest
 
 Monitor pending/failed outbox counts, oldest pending timestamp, `last_error`, repeated enrollment/catalog warnings, database availability and disk space. Ting subscriptions require recipient consent and are refreshed after sign-in; requests for recipients without a subscription remain queued. A permanent upstream rejection therefore needs operator investigation rather than silently dropping the inbox message.
 
+The Ting 0.4 compatibility update registers two-part type names and schemas. An identical registration succeeds; a conflicting definition keeps the catalog unready instead of silently sending against a different schema. Pending legacy notifications are reconciled against app-owned sent history, preserving the original envelope and idempotency key. `ting_legacy_lookup_pending` retries without resending; `ting_legacy_review_required` means history differs or the original receipt window may have expired. Inspect these rows before authorizing any replacement key. Upstream send error codes are retained with a `ting_` prefix, without logging notification bodies or tokens. See [Ting sessions](TING_SESSIONS.md) for the delivery design and recipient type-preference rollout requirement.
+
 ## Before public release
 
 - Provision isolated runtime/DB storage, DNS and HTTPS; configure secret storage and backups.

@@ -319,6 +319,7 @@ pub async fn policy(
 struct Send {
     to: String,
     body: String,
+    session_id: Option<String>,
 }
 async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Result<Json<Value>> {
     let a = auth::actor(&app, &h, "messages.write").await?;
@@ -327,6 +328,19 @@ async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Resu
             422,
             "invalid_message",
             "Write a message between 1 and 10,000 characters.",
+        ));
+    }
+    if v.session_id.as_ref().is_some_and(|id| {
+        id.is_empty()
+            || id.len() > 255
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    }) {
+        return Err(Error::new(
+            422,
+            "invalid_session_id",
+            "Supply the initiating Ting receiver session ID.",
         ));
     }
     let key = h
@@ -394,7 +408,14 @@ async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Resu
         )
         .await?
     }
-    let response = json!({"id":id,"sender":a.uuid,"recipient":recipient,"body":v.body,"created_at":time,"read_at":null,"notification":if muted{"muted"}else{"pending"}});
+    let mut response = json!({"id":id,"sender":a.uuid,"recipient":recipient,"body":v.body,"created_at":time,"read_at":null,"notification":if muted{"muted"}else{"pending"}});
+    if let Some(session_id) = v.session_id {
+        // Feedback is independent of recipient delivery. The account is always
+        // the authenticated sender; Ting verifies that it owns this session.
+        enqueue(&mut tx, &format!("message-sent:{id}"), &a.uuid, "message.sent",
+            &json!({"message_id":id,"recipient":recipient,"status":"accepted","session_id":session_id}), time).await?;
+        response["confirmation_session_id"] = session_id.into();
+    }
     sqlx::query(
         "INSERT INTO operations(owner,key,fingerprint,response,created_at) VALUES($1,$2,$3,$4,$5)",
     )

@@ -23,6 +23,8 @@ The API suite truncates only the named local `contacts` database on port 5468 an
 
 Coverage includes authentication, CSRF, identity stability, private contact and profile data, trust bounds, yearless/datable birthdays, photo ownership, sender/recipient history isolation, visible-vs-explicit read semantics, all mute/block permutations, one-way saves, concurrent idempotency, OBO read/write/receiver/revocation, notification outage/retry, refresh recovery including expired successors, logout replay, pagination, CLI stdin sign-in, private files and normalized image upload/download.
 
+The Ting fixture rejects legacy three-part type names and missing schemas, validates the JSON Schema subset used by Contacts, and enforces send idempotency. Notification coverage checks all four schemas, account-wide recipient delivery to multiple sessions, confirmation delivery to only the initiating session, expired/mismatched receiver isolation, same-key recovery without retargeting, offline recipient durability, CLI session targeting, sender attribution, pending legacy conversion, an accepted original with a lost response beyond the first sent-history page, unavailable history, mismatched history, and expired idempotency windows. These are local protocol checks, not proof of a production rollout or browser receiver integration.
+
 The database-backed scheduler test advances injected time across midnight and 20:00 in Asia/Kolkata and America/New_York, including DST. It checks exact one-per-day behavior, optional years/ages and zero-unread suppression. It does not wait for real wall-clock midnight.
 
 ## Browser acceptance

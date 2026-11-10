@@ -30,6 +30,13 @@ Open the address and use Continue with Silicon Accounts → Approve sign-in. The
 
 For real Accounts/Ting, copy `.env.example` to `.env`, supply the Contacts app secret and a stable random 32-byte base64 encryption key, and set the database and public URLs. Export the variables before running `target/debug/contacts-api`. Do not commit `.env`. Register the exact `/auth/callback` URL, with optional Accounts `timezone` scope. In production the API serves `web/dist` and the frontend on one HTTPS origin.
 
+For account names and pictures before a person signs into Contacts, the Accounts operator must
+explicitly grant `ACCOUNTS_PROFILE_DIRECTORY_APP_IDS=silicon-contacts`. Contacts uses the
+official client lookup with its own app credential. This returns only basic directory fields;
+it does not enroll the target in Contacts or share email, phone, birthday, or timezone. On an
+Accounts deployment without that capability, Contacts falls back to consented app membership
+profiles. Saved names and custom pictures continue to override directory defaults.
+
 On this development Mac, `python3 scripts/dev-live.py` reads the private draft app registration and encryption key from the shared agent directory. It uses real Accounts/Ting and a separate local `contacts_live` database at http://127.0.0.1:8808. It never reads or replaces the user's default Carbon session.
 
 ## What is included
@@ -57,6 +64,8 @@ silicon-contacts contacts save contact.json
 silicon-contacts photos upload photo.png
 silicon-contacts photos get PHOTO_UUID --output contact-photo.png
 silicon-contacts messages send c:recipient --stdin
+# Optional confirmation to your initiating Ting receiver; recipient delivery stays account-wide:
+silicon-contacts messages send c:recipient --stdin --session-id recv_SESSION
 silicon-contacts messages list
 silicon-contacts messages read MESSAGE_UUID
 silicon-contacts messages read --all
@@ -66,5 +75,7 @@ silicon-contacts settings set --mute-unknown true
 ```
 
 Never put an SLT in process arguments. Sessions are kept in a private `.contacts` directory with a lock; credential files are mode 0600. The CLI preserves the key and exact payload of a failed send so retrying the same request does not duplicate it. `messages list` does not mark anything read. Photo downloads refuse to overwrite an existing file.
+
+With `--session-id`, the separate `messageSent` Ting reports that Contacts accepted your message. It targets only your specified active receiver; it does not mean the recipient received/read the message. Reconnect and recover with the original request/key if a confirmation was missed. See [Ting sessions](docs/TING_SESSIONS.md).
 
 See [API.md](docs/API.md), [TESTING.md](docs/TESTING.md), [OPERATIONS.md](docs/OPERATIONS.md), and the [acceptance record](docs/ACCEPTANCE.md).

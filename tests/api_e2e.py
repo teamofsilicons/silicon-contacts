@@ -1,6 +1,6 @@
 """Real HTTP + PostgreSQL + CLI coverage; Accounts/Ting are protocol fixtures."""
 import json,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil
-BASE='http://127.0.0.1:8798';FIXTURE='http://127.0.0.1:8797'
+BASE=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798');FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797')
 ALICE='11111111-1111-4111-8111-111111111111';BOB='22222222-2222-4222-8222-222222222222';EVE='33333333-3333-4333-8333-333333333333'
 checks=[]
 def check(condition,label):
@@ -32,7 +32,7 @@ def eventually(predicate,label,seconds=45):
   time.sleep(.2)
  check(False,label)
 
-def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shutil.which('psql') or '/opt/homebrew/opt/postgresql@16/bin/psql'),'postgres://contacts@127.0.0.1:5468/contacts','-Atc',sql],text=True).strip()
+def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shutil.which('psql') or '/opt/homebrew/opt/postgresql@16/bin/psql'),os.environ.get('CONTACTS_TEST_DATABASE_URL','postgres://contacts@127.0.0.1:5468/contacts'),'-Atc',sql],text=True).strip()
 def main():
  ok('/test/reset',method='POST',body={},base=FIXTURE)
  db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
@@ -61,6 +61,19 @@ def main():
  ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'active','granted_scopes':[]}},base=FIXTURE)
  check(ok('/v1/lookup?q=si:bob',a)['pfp_url']=='','profile fields require the profile grant')
  ok('/test/member',method='POST',body={'who':'bob','changes':{'granted_scopes':['profile','timezone']}},base=FIXTURE)
+
+ # A directory account has never signed into Contacts: no app user row exists.
+ outsider='44444444-4444-4444-8444-444444444444'
+ check(call('/v1/apps/silicon-contacts/users/'+outsider,base=FIXTURE)[0]==404,'directory fixture has never joined Contacts')
+ ok('/test/directory',method='POST',body={'enabled':True},base=FIXTURE)
+ looked_up=ok('/v1/lookup?q=c:outsider',a)
+ check(looked_up['display_name']=='Not Signed In' and looked_up['pfp_url'].endswith('/outsider'),'directory name and photo work without a Contacts membership')
+ saved_outsider=ok('/v1/contacts',a,'POST',{'id':'c:outsider','name':'My saved name','trust':1})
+ check(saved_outsider['name']=='My saved name' and saved_outsider['account']['pfp_url']==looked_up['pfp_url'],'directory photo preserves custom saved name')
+ check(call('/v1/apps/silicon-contacts/users/'+outsider,base=FIXTURE)[0]==404,'lookup and saving do not enroll the target in Contacts')
+ ok('/v1/contacts/'+outsider,a,'DELETE')
+ ok('/test/directory',method='POST',body={'enabled':False},base=FIXTURE)
+ check(ok('/v1/lookup?q=c:outsider',a)['pfp_url']=='','removing directory capability clears cached photo without membership fallback')
 
  ok('/test/profile',method='POST',body={'who':'alice','changes':{'email':'private@example.test','phone':'+10000000000'}},base=FIXTURE)
  ok('/v1/relationships/'+ALICE,b,'PUT',{'muted':True})
@@ -92,6 +105,15 @@ def main():
  check(ok('/v1/messages',a)['unread']==0,'mark all as read clears unread count')
  eventually(lambda:len(ok('/test/events',base=FIXTURE))>=2,'messages handed off to Ting')
  check(any(x['data'].get('sender_label')=='Bobby' for x in ok('/test/events',base=FIXTURE)),'Ting carries the recipient’s saved sender label')
+ events=ok('/test/events',base=FIXTURE)
+ check(all(x['type']=='silicon-contacts.messageReceived' and x['from']==BOB and x['for']==ALICE and 'session_id' not in x for x in events),'messages use Ting 0.4 names, sender attribution and account-wide session delivery')
+ catalog=ok('/test/types',base=FIXTURE)
+ check({x['type'] for x in catalog}=={'silicon-contacts.messageReceived','silicon-contacts.messageSent','silicon-contacts.birthdayReminded','silicon-contacts.inboxUnread'} and all(x['schema']['required'] for x in catalog),'all four notification types register payload schemas')
+ sample=events[0]
+ check(call('/v1/tings',method='POST',body={**sample,'type':'silicon-contacts.message.received','key':'invalid-legacy'},base=FIXTURE)[0]==422,'Ting fixture rejects legacy names instead of masking compatibility regressions')
+ check(call('/v1/tings',method='POST',body={**sample,'data':{},'key':'invalid-schema'},base=FIXTURE)[0]==422,'Ting fixture enforces the registered message schema')
+ for name,data in [('birthdayReminded',{'contact':BOB,'name':'Buddy','age':None,'body':'Birthday today','date':'2026-11-10'}),('inboxUnread',{'unread':3,'body':'Three unread','date':'2026-11-10'})]:
+  check(call('/v1/tings',method='POST',body={'type':'silicon-contacts.'+name,'for':ALICE,'key':'schema-'+name,'data':data},base=FIXTURE)[0]==201,'registered schema accepts '+name+' payload')
  ok('/v1/relationships/'+BOB,a,'PUT',{'muted':True})
  status,muted=send(b,'c:alice','Quiet message')
  check(status==200 and muted['notification']=='muted','specific saved contact mute stores without Ting')
@@ -133,6 +155,8 @@ def main():
  eventually(lambda:int(db("SELECT attempts FROM outbox WHERE payload->>'message_id'='"+pending['id']+"'"))>0,'Ting failure recorded in durable outbox')
  ok('/test/ting',method='POST',body={'fail':False},base=FIXTURE)
  eventually(lambda:any(x['data'].get('message_id')==pending['id'] for x in ok('/test/events',base=FIXTURE)),'queued notification recovers after Ting outage')
+ legacy_recovery(b)
+ session_delivery(b)
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+ALICE+"'")
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'expired local session refreshes through Accounts')
  ok('/test/expire-refresh',method='POST',body={},base=FIXTURE)
@@ -152,10 +176,78 @@ def main():
   r=subprocess.run(base+['photos','get',photo,'--output',home+'/photo.png'],text=True,capture_output=True);check(r.returncode==0 and open(home+'/photo.png','rb').read(8)==b'\x89PNG\r\n\x1a\n','CLI downloads owned image as normalized PNG')
   r=subprocess.run(base+['messages','list'],text=True,capture_output=True);check(r.returncode==0,'CLI lists message history without read mutation')
   r=subprocess.run(base+['messages','read','--all'],text=True,capture_output=True);check(r.returncode==0,'CLI exposes explicit mark all as read')
+  ok('/test/receiver',method='POST',body={'session_id':'recv_eve','owner':EVE},base=FIXTURE)
+  r=subprocess.run(base+['messages','send','si:bobby','--text','CLI session confirmation','--session-id','recv_eve'],text=True,capture_output=True)
+  check(r.returncode==0 and json.loads(r.stdout)['confirmation_session_id']=='recv_eve','CLI sends with its initiating Ting session')
   check(oct(os.stat(home+'/.contacts/session.json').st_mode&0o777)=='0o600','CLI session file is private')
  ok('/v1/auth/logout',e,'POST',{})
  check(call('/v1/me',e)[0]==401,'revoked Contacts session cannot read data')
  check(call('/v1/auth/slt',method='POST',body={'slt':'slt_test_eve'})[0]==401,'replaying old SLT cannot revive a signed-out session')
  check(call('/auth/callback?state=forged&code=fake')[0]==400,'OAuth callback refuses forged state')
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def session_delivery(sender_token):
+ for session_id,owner in [('recv_sender_a',BOB),('recv_sender_b',BOB),('recv_recipient_a',ALICE),('recv_recipient_b',ALICE)]:
+  ok('/test/receiver',method='POST',body={'session_id':session_id,'owner':owner},base=FIXTURE)
+ def deliveries(session):return ok('/test/deliveries?session_id='+session,base=FIXTURE)
+ def feedback_state(mid):return db("SELECT status FROM outbox WHERE event_key='message-sent:"+mid+"'")
+ key=str(uuid.uuid4());body={'to':'c:alice','body':'Session-specific confirmation','session_id':'recv_sender_a'}
+ receipt=ok('/v1/messages',sender_token,'POST',body,key)
+ mid=receipt['id']
+ eventually(lambda:any(v['data'].get('message_id')==mid for v in deliveries('recv_sender_a')),'send confirmation reaches the initiating sender session')
+ eventually(lambda:all(any(v['data'].get('message_id')==mid for v in deliveries(s)) for s in ['recv_recipient_a','recv_recipient_b']),'incoming message reaches both recipient sessions')
+ check(not any(v['data'].get('message_id')==mid for v in deliveries('recv_sender_b')),'another sender session does not receive the send confirmation')
+ ack=next(v for v in deliveries('recv_sender_a') if v['data'].get('message_id')==mid)
+ check(ack['type']=='silicon-contacts.messageSent' and ack['for']==BOB and ack['session_id']=='recv_sender_a' and ack['data']['status']=='accepted' and 'session_id' not in ack['data'],'confirmation targets the authenticated sender and reports acceptance, not recipient delivery')
+ check(ok('/v1/messages',sender_token,'POST',{**body,'session_id':'recv_sender_b'},key)==receipt,'same-key recovery returns the original receipt without retargeting feedback')
+ check(db("SELECT count(*) FROM outbox WHERE payload->>'message_id'='"+mid+"'")=='2','idempotent retry creates one recipient event and one sender event')
+ check(call('/v1/messages',sender_token,'POST',{**body,'session_id':'bad session'},str(uuid.uuid4()))[0]==422,'malformed receiver ID is rejected before message acceptance')
+ for target,label in [('recv_closed','closed'),('recv_recipient_a','another account’s')]:
+  result=ok('/v1/messages',sender_token,'POST',{'to':'c:alice','body':'Feedback for '+label+' session','session_id':target},str(uuid.uuid4()))
+  eventually(lambda:feedback_state(result['id'])=='expired',label+' receiver cannot receive or reroute sender feedback')
+  eventually(lambda:any(v['data'].get('message_id')==result['id'] for v in deliveries('recv_recipient_b')),'recipient delivery survives '+label+' sender session')
+  check(not any(v['type']=='silicon-contacts.messageSent' and v['data'].get('message_id')==result['id'] for v in deliveries('recv_recipient_a')),'sender feedback does not leak to '+label+' session')
+ # No connected recipient is required for durable message acceptance.
+ for session in ['recv_recipient_a','recv_recipient_b']:ok('/test/close-receiver',method='POST',body={'session_id':session},base=FIXTURE)
+ offline=ok('/v1/messages',sender_token,'POST',{'to':'c:alice','body':'All recipient sessions offline','session_id':'recv_sender_a'},str(uuid.uuid4()))
+ check(db("SELECT count(*) FROM messages WHERE id='"+offline['id']+"' AND read_at IS NULL")=='1','offline recipient message remains durable and unread')
+ eventually(lambda:feedback_state(offline['id'])=='sent','sender confirmation does not depend on a connected recipient')
+
+def legacy_recovery(sender_token):
+ def quote(value):return "'"+value.replace("'","''")+"'"
+ def frozen(label,age=0):
+  _,message=send(sender_token,'c:alice',label)
+  mid=message['id'];key='message:'+mid
+  data={'message_id':mid,'sender':BOB,'body':label,'sender_label':'Bob via app'}
+  original={'type':'silicon-contacts.message.received','for':ALICE,'key':key,'data':data,'metadata':{'url':BASE+'/inbox'}}
+  payload={**data,'notification':original}
+  db("UPDATE outbox SET payload="+quote(json.dumps(payload))+"::jsonb,attempts=1,next_at="+str(int(time.time())+3600)+",created_at="+str(int(time.time())-age)+" WHERE event_key="+quote(key))
+  return original
+ def ready(original):db('UPDATE outbox SET next_at=0 WHERE event_key='+quote(original['key']))
+ def state(original):return db('SELECT status FROM outbox WHERE event_key='+quote(original['key']))
+ ok('/test/ting',method='POST',body={'fail':True},base=FIXTURE)
+ unsent=frozen('Legacy unsent message')
+ accepted=frozen('Legacy accepted but response lost')
+ expired=frozen('Legacy outcome beyond the receipt window',15*86400)
+ conflicting=frozen('Legacy key conflict')
+ ok('/test/seed-event',method='POST',body=accepted,base=FIXTURE)
+ ok('/test/seed-event',method='POST',body={**conflicting,'data':{**conflicting['data'],'body':'Different accepted body'}},base=FIXTURE)
+ # Force reconciliation to follow a cursor, as the real sent API omits data in lists.
+ for i in range(101):ok('/test/seed-event',method='POST',body={**accepted,'key':'history-filler-'+str(i)},base=FIXTURE)
+ ok('/test/ting',method='POST',body={'fail':False,'history_fail':True},base=FIXTURE)
+ ready(unsent)
+ eventually(lambda:db('SELECT last_error FROM outbox WHERE event_key='+quote(unsent['key']))=='ting_legacy_lookup_pending','uncertain legacy history prevents an unsafe resend')
+ check(not any(v['key']==unsent['key'] for v in ok('/test/events',base=FIXTURE)),'history failure leaves the original notification pending')
+ ok('/test/ting',method='POST',body={'history_fail':False},base=FIXTURE)
+ for original in [unsent,accepted,expired,conflicting]:ready(original)
+ eventually(lambda:state(unsent)=='sent' and state(accepted)=='sent','legacy pending requests recover and accepted requests reconcile across history pages')
+ records=ok('/test/events',base=FIXTURE)
+ replacement=next(v for v in records if v['key']==unsent['key'])
+ check(replacement['type']=='silicon-contacts.messageReceived' and replacement['data']==unsent['data'] and replacement['from']==BOB and replacement['key']==unsent['key'],'legacy upgrade preserves payload and idempotency key while adding the current type and sender')
+ check(next(v for v in records if v['key']==accepted['key'])==accepted,'accepted legacy message is not duplicated or rewritten')
+ saved=json.loads(db('SELECT payload FROM outbox WHERE event_key='+quote(unsent['key'])))
+ check(saved['legacy_notification']==unsent and 'legacy_notification' not in replacement['data'],'original frozen envelope stays private for recovery')
+ for original,label in [(expired,'expired legacy receipt'),(conflicting,'mismatched accepted history')]:
+  eventually(lambda:db('SELECT last_error FROM outbox WHERE event_key='+quote(original['key']))=='ting_legacy_review_required',label+' requires review without a duplicate send')
+ check(not any(v['key']==expired['key'] for v in ok('/test/events',base=FIXTURE)),'legacy recovery never reissues an unprovable expired request')
 if __name__=='__main__':main()
