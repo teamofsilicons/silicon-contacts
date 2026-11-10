@@ -118,22 +118,23 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
             "That account is no longer available.",
         ));
     }
-    // App-level identity lookups deliberately omit names and pictures. Read the
-    // consented profile from this app's user base, never a first-party session.
-    p.display_name.clear();
-    p.pfp_url.clear();
-    match app.app().user(&p.uuid).await {
-        Ok(member)
-            if member.uuid == p.uuid
-                && member.status == "active"
-                && member.granted_scopes.iter().any(|scope| scope == "profile") =>
-        {
-            p.display_name = member.display_name;
-            p.pfp_url = member.pfp_url.unwrap_or_default();
+    // Accounts can explicitly authorize Contacts to read basic directory names/photos.
+    // Preserve those fields even when the target has never signed into Contacts. Older
+    // Accounts deployments return a thin identity, so retain the consented-member fallback.
+    if p.display_name.is_empty() && p.pfp_url.is_empty() {
+        match app.app().user(&p.uuid).await {
+            Ok(member)
+                if member.uuid == p.uuid
+                    && member.status == "active"
+                    && member.granted_scopes.iter().any(|scope| scope == "profile") =>
+            {
+                p.display_name = member.display_name;
+                p.pfp_url = member.pfp_url.unwrap_or_default();
+            }
+            Ok(_) => {}
+            Err(error) if error.status() == Some(404) => {}
+            Err(error) => return Err(error.into()),
         }
-        Ok(_) => {}
-        Err(error) if error.status() == Some(404) => {}
-        Err(error) => return Err(error.into()),
     }
     let v = serde_json::to_value(p).map_err(|_| internal())?;
     identity(app, &v).await?;

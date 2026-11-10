@@ -1,6 +1,6 @@
 """Real HTTP + PostgreSQL + CLI coverage; Accounts/Ting are protocol fixtures."""
 import json,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil
-BASE='http://127.0.0.1:8798';FIXTURE='http://127.0.0.1:8797'
+BASE=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798');FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797')
 ALICE='11111111-1111-4111-8111-111111111111';BOB='22222222-2222-4222-8222-222222222222';EVE='33333333-3333-4333-8333-333333333333'
 checks=[]
 def check(condition,label):
@@ -32,7 +32,7 @@ def eventually(predicate,label,seconds=45):
   time.sleep(.2)
  check(False,label)
 
-def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shutil.which('psql') or '/opt/homebrew/opt/postgresql@16/bin/psql'),'postgres://contacts@127.0.0.1:5468/contacts','-Atc',sql],text=True).strip()
+def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shutil.which('psql') or '/opt/homebrew/opt/postgresql@16/bin/psql'),os.environ.get('CONTACTS_TEST_DATABASE_URL','postgres://contacts@127.0.0.1:5468/contacts'),'-Atc',sql],text=True).strip()
 def main():
  ok('/test/reset',method='POST',body={},base=FIXTURE)
  db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
@@ -61,6 +61,19 @@ def main():
  ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'active','granted_scopes':[]}},base=FIXTURE)
  check(ok('/v1/lookup?q=si:bob',a)['pfp_url']=='','profile fields require the profile grant')
  ok('/test/member',method='POST',body={'who':'bob','changes':{'granted_scopes':['profile','timezone']}},base=FIXTURE)
+
+ # A directory account has never signed into Contacts: no app user row exists.
+ outsider='44444444-4444-4444-8444-444444444444'
+ check(call('/v1/apps/silicon-contacts/users/'+outsider,base=FIXTURE)[0]==404,'directory fixture has never joined Contacts')
+ ok('/test/directory',method='POST',body={'enabled':True},base=FIXTURE)
+ looked_up=ok('/v1/lookup?q=c:outsider',a)
+ check(looked_up['display_name']=='Not Signed In' and looked_up['pfp_url'].endswith('/outsider'),'directory name and photo work without a Contacts membership')
+ saved_outsider=ok('/v1/contacts',a,'POST',{'id':'c:outsider','name':'My saved name','trust':1})
+ check(saved_outsider['name']=='My saved name' and saved_outsider['account']['pfp_url']==looked_up['pfp_url'],'directory photo preserves custom saved name')
+ check(call('/v1/apps/silicon-contacts/users/'+outsider,base=FIXTURE)[0]==404,'lookup and saving do not enroll the target in Contacts')
+ ok('/v1/contacts/'+outsider,a,'DELETE')
+ ok('/test/directory',method='POST',body={'enabled':False},base=FIXTURE)
+ check(ok('/v1/lookup?q=c:outsider',a)['pfp_url']=='','removing directory capability clears cached photo without membership fallback')
 
  ok('/test/profile',method='POST',body={'who':'alice','changes':{'email':'private@example.test','phone':'+10000000000'}},base=FIXTURE)
  ok('/v1/relationships/'+ALICE,b,'PUT',{'muted':True})
