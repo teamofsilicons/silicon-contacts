@@ -57,6 +57,8 @@ silicon-contacts contacts save contact.json
 silicon-contacts photos upload photo.png
 silicon-contacts photos get PHOTO_UUID --output contact-photo.png
 silicon-contacts messages send c:recipient --stdin
+# Optional confirmation to your initiating Ting receiver; recipient delivery stays account-wide:
+silicon-contacts messages send c:recipient --stdin --session-id recv_SESSION
 silicon-contacts messages list
 silicon-contacts messages read MESSAGE_UUID
 silicon-contacts messages read --all
@@ -66,5 +68,7 @@ silicon-contacts settings set --mute-unknown true
 ```
 
 Never put an SLT in process arguments. Sessions are kept in a private `.contacts` directory with a lock; credential files are mode 0600. The CLI preserves the key and exact payload of a failed send so retrying the same request does not duplicate it. `messages list` does not mark anything read. Photo downloads refuse to overwrite an existing file.
+
+With `--session-id`, the separate `messageSent` Ting reports that Contacts accepted your message. It targets only your specified active receiver; it does not mean the recipient received/read the message. Reconnect and recover with the original request/key if a confirmation was missed. See [Ting sessions](docs/TING_SESSIONS.md).
 
 See [API.md](docs/API.md), [TESTING.md](docs/TESTING.md), [OPERATIONS.md](docs/OPERATIONS.md), and the [acceptance record](docs/ACCEPTANCE.md).

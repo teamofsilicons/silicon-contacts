@@ -144,6 +144,22 @@ async fn deliver(app: &App) -> Result<()> {
         let key: String = row.get("event_key");
         let mut p: Value = row.get("payload");
         api::lock(&mut tx, &recipient).await?;
+        if kind == "message.sent" {
+            let deleted: bool =
+                sqlx::query_scalar("SELECT sender_deleted FROM messages WHERE id=$1")
+                    .bind(string(&p, "message_id")?)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .unwrap_or(true);
+            if deleted {
+                sqlx::query("UPDATE outbox SET status='suppressed' WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                continue;
+            }
+        }
         if kind == "message.received" {
             let sender = string(&p, "sender")?;
             let suppress = match api::policy(&mut tx, &recipient, sender).await {
@@ -243,7 +259,12 @@ async fn deliver(app: &App) -> Result<()> {
                 sqlx::query("UPDATE outbox SET status='sent',attempts=attempts+1,last_error=NULL WHERE id=$1").bind(id).execute(&app.db).await?;
             }
             Err(e) => {
-                sqlx::query("UPDATE outbox SET attempts=attempts+1,next_at=$2+LEAST(300,(1::bigint << LEAST(attempts,8))),last_error=$3 WHERE id=$1").bind(id).bind(now()).bind(e.code).execute(&app.db).await?;
+                let status = if kind == "message.sent" && e.code == "ting_session_gone" {
+                    "expired"
+                } else {
+                    "pending"
+                };
+                sqlx::query("UPDATE outbox SET attempts=attempts+1,next_at=$2+LEAST(300,(1::bigint << LEAST(attempts,8))),last_error=$3,status=$4 WHERE id=$1").bind(id).bind(now()).bind(e.code).bind(status).execute(&app.db).await?;
             }
         }
     }

@@ -115,6 +115,9 @@ enum Messages {
         stdin: bool,
         #[arg(long)]
         key: Option<String>,
+        /// Send confirmation only to this caller-owned Ting receiver session.
+        #[arg(long)]
+        session_id: Option<String>,
     },
     /// Explicitly mark selected messages as read, or all with --all.
     Read {
@@ -322,6 +325,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 text,
                 stdin: from_stdin,
                 key,
+                session_id,
             } => {
                 let body = if from_stdin {
                     stdin()?
@@ -329,6 +333,15 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                     text.ok_or_else(|| anyhow::anyhow!("Use --text or --stdin."))?
                 };
                 let prior = read_value(&pending_path);
+                let retry = key.is_none()
+                    && prior["to"] == to
+                    && prior["body"] == body
+                    && prior["api_url"] == args.api_url;
+                let session_id = if retry {
+                    prior["session_id"].as_str().map(str::to_owned)
+                } else {
+                    session_id
+                };
                 let key = key.unwrap_or_else(|| {
                     if prior["to"] == to
                         && prior["body"] == body
@@ -341,9 +354,11 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 });
                 private_write(
                     &pending_path,
-                    &json!({"to":to,"body":body,"key":key,"api_url":args.api_url}),
+                    &json!({"to":to,"body":body,"key":key,"api_url":args.api_url,"session_id":session_id}),
                 )?;
-                let result = client.send(&to, &body, &key).await?;
+                let result = client
+                    .send_with_session(&to, &body, &key, session_id.as_deref())
+                    .await?;
                 std::fs::remove_file(pending_path)?;
                 result
             }

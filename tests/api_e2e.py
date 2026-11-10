@@ -95,7 +95,7 @@ def main():
  events=ok('/test/events',base=FIXTURE)
  check(all(x['type']=='silicon-contacts.messageReceived' and x['from']==BOB and x['for']==ALICE and 'session_id' not in x for x in events),'messages use Ting 0.4 names, sender attribution and account-wide session delivery')
  catalog=ok('/test/types',base=FIXTURE)
- check({x['type'] for x in catalog}=={'silicon-contacts.messageReceived','silicon-contacts.birthdayReminded','silicon-contacts.inboxUnread'} and all(x['schema']['required'] for x in catalog),'all three notification types register payload schemas')
+ check({x['type'] for x in catalog}=={'silicon-contacts.messageReceived','silicon-contacts.messageSent','silicon-contacts.birthdayReminded','silicon-contacts.inboxUnread'} and all(x['schema']['required'] for x in catalog),'all four notification types register payload schemas')
  sample=events[0]
  check(call('/v1/tings',method='POST',body={**sample,'type':'silicon-contacts.message.received','key':'invalid-legacy'},base=FIXTURE)[0]==422,'Ting fixture rejects legacy names instead of masking compatibility regressions')
  check(call('/v1/tings',method='POST',body={**sample,'data':{},'key':'invalid-schema'},base=FIXTURE)[0]==422,'Ting fixture enforces the registered message schema')
@@ -143,6 +143,7 @@ def main():
  ok('/test/ting',method='POST',body={'fail':False},base=FIXTURE)
  eventually(lambda:any(x['data'].get('message_id')==pending['id'] for x in ok('/test/events',base=FIXTURE)),'queued notification recovers after Ting outage')
  legacy_recovery(b)
+ session_delivery(b)
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+ALICE+"'")
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'expired local session refreshes through Accounts')
  ok('/test/expire-refresh',method='POST',body={},base=FIXTURE)
@@ -162,12 +163,42 @@ def main():
   r=subprocess.run(base+['photos','get',photo,'--output',home+'/photo.png'],text=True,capture_output=True);check(r.returncode==0 and open(home+'/photo.png','rb').read(8)==b'\x89PNG\r\n\x1a\n','CLI downloads owned image as normalized PNG')
   r=subprocess.run(base+['messages','list'],text=True,capture_output=True);check(r.returncode==0,'CLI lists message history without read mutation')
   r=subprocess.run(base+['messages','read','--all'],text=True,capture_output=True);check(r.returncode==0,'CLI exposes explicit mark all as read')
+  ok('/test/receiver',method='POST',body={'session_id':'recv_eve','owner':EVE},base=FIXTURE)
+  r=subprocess.run(base+['messages','send','si:bobby','--text','CLI session confirmation','--session-id','recv_eve'],text=True,capture_output=True)
+  check(r.returncode==0 and json.loads(r.stdout)['confirmation_session_id']=='recv_eve','CLI sends with its initiating Ting session')
   check(oct(os.stat(home+'/.contacts/session.json').st_mode&0o777)=='0o600','CLI session file is private')
  ok('/v1/auth/logout',e,'POST',{})
  check(call('/v1/me',e)[0]==401,'revoked Contacts session cannot read data')
  check(call('/v1/auth/slt',method='POST',body={'slt':'slt_test_eve'})[0]==401,'replaying old SLT cannot revive a signed-out session')
  check(call('/auth/callback?state=forged&code=fake')[0]==400,'OAuth callback refuses forged state')
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def session_delivery(sender_token):
+ for session_id,owner in [('recv_sender_a',BOB),('recv_sender_b',BOB),('recv_recipient_a',ALICE),('recv_recipient_b',ALICE)]:
+  ok('/test/receiver',method='POST',body={'session_id':session_id,'owner':owner},base=FIXTURE)
+ def deliveries(session):return ok('/test/deliveries?session_id='+session,base=FIXTURE)
+ def feedback_state(mid):return db("SELECT status FROM outbox WHERE event_key='message-sent:"+mid+"'")
+ key=str(uuid.uuid4());body={'to':'c:alice','body':'Session-specific confirmation','session_id':'recv_sender_a'}
+ receipt=ok('/v1/messages',sender_token,'POST',body,key)
+ mid=receipt['id']
+ eventually(lambda:any(v['data'].get('message_id')==mid for v in deliveries('recv_sender_a')),'send confirmation reaches the initiating sender session')
+ eventually(lambda:all(any(v['data'].get('message_id')==mid for v in deliveries(s)) for s in ['recv_recipient_a','recv_recipient_b']),'incoming message reaches both recipient sessions')
+ check(not any(v['data'].get('message_id')==mid for v in deliveries('recv_sender_b')),'another sender session does not receive the send confirmation')
+ ack=next(v for v in deliveries('recv_sender_a') if v['data'].get('message_id')==mid)
+ check(ack['type']=='silicon-contacts.messageSent' and ack['for']==BOB and ack['session_id']=='recv_sender_a' and ack['data']['status']=='accepted' and 'session_id' not in ack['data'],'confirmation targets the authenticated sender and reports acceptance, not recipient delivery')
+ check(ok('/v1/messages',sender_token,'POST',{**body,'session_id':'recv_sender_b'},key)==receipt,'same-key recovery returns the original receipt without retargeting feedback')
+ check(db("SELECT count(*) FROM outbox WHERE payload->>'message_id'='"+mid+"'")=='2','idempotent retry creates one recipient event and one sender event')
+ check(call('/v1/messages',sender_token,'POST',{**body,'session_id':'bad session'},str(uuid.uuid4()))[0]==422,'malformed receiver ID is rejected before message acceptance')
+ for target,label in [('recv_closed','closed'),('recv_recipient_a','another account’s')]:
+  result=ok('/v1/messages',sender_token,'POST',{'to':'c:alice','body':'Feedback for '+label+' session','session_id':target},str(uuid.uuid4()))
+  eventually(lambda:feedback_state(result['id'])=='expired',label+' receiver cannot receive or reroute sender feedback')
+  eventually(lambda:any(v['data'].get('message_id')==result['id'] for v in deliveries('recv_recipient_b')),'recipient delivery survives '+label+' sender session')
+  check(not any(v['type']=='silicon-contacts.messageSent' and v['data'].get('message_id')==result['id'] for v in deliveries('recv_recipient_a')),'sender feedback does not leak to '+label+' session')
+ # No connected recipient is required for durable message acceptance.
+ for session in ['recv_recipient_a','recv_recipient_b']:ok('/test/close-receiver',method='POST',body={'session_id':session},base=FIXTURE)
+ offline=ok('/v1/messages',sender_token,'POST',{'to':'c:alice','body':'All recipient sessions offline','session_id':'recv_sender_a'},str(uuid.uuid4()))
+ check(db("SELECT count(*) FROM messages WHERE id='"+offline['id']+"' AND read_at IS NULL")=='1','offline recipient message remains durable and unread')
+ eventually(lambda:feedback_state(offline['id'])=='sent','sender confirmation does not depend on a connected recipient')
 
 def legacy_recovery(sender_token):
  def quote(value):return "'"+value.replace("'","''")+"'"

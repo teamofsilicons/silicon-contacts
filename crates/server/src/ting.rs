@@ -1,10 +1,16 @@
 use super::*;
 
-pub const KINDS: [&str; 3] = ["message.received", "birthday.reminded", "inbox.unread"];
+pub const KINDS: [&str; 4] = [
+    "message.received",
+    "message.sent",
+    "birthday.reminded",
+    "inbox.unread",
+];
 
 pub fn type_name(app_id: &str, kind: &str) -> Result<String> {
     let name = match kind {
         "message.received" => "messageReceived",
+        "message.sent" => "messageSent",
         "birthday.reminded" => "birthdayReminded",
         "inbox.unread" => "inboxUnread",
         _ => return Err(internal()),
@@ -18,6 +24,11 @@ pub fn definition(app_id: &str, kind: &str) -> Result<Value> {
             "A Carbon or Silicon sent you a message.",
             json!({"message_id":{"type":"string","minLength":1},"sender":{"type":"string","minLength":1},"sender_label":{"type":"string"},"body":{"type":"string","minLength":1}}),
             json!(["message_id", "sender", "sender_label", "body"]),
+        ),
+        "message.sent" => (
+            "Contacts accepted your message. Confirmation for the initiating session only.",
+            json!({"message_id":{"type":"string","minLength":1},"recipient":{"type":"string","minLength":1},"status":{"type":"string","enum":["accepted"]}}),
+            json!(["message_id", "recipient", "status"]),
         ),
         "birthday.reminded" => (
             "A saved contact has a birthday today.",
@@ -37,8 +48,8 @@ pub fn definition(app_id: &str, kind: &str) -> Result<Value> {
     }))
 }
 
-/// Freeze one account-wide envelope. Receiver addresses are ephemeral and must
-/// never be saved in the durable outbox for an ordinary Contacts message.
+/// Freeze the recipient broadcast or a separate, explicitly targeted sender
+/// confirmation. Recipient notifications never inherit the initiating session.
 pub fn prepare(
     app: &App,
     kind: &str,
@@ -47,12 +58,25 @@ pub fn prepare(
     payload: &mut Value,
 ) -> Result<bool> {
     if payload["notification"].is_null() {
-        let data = payload.clone();
+        let mut data = payload.clone();
+        let session_id = if kind == "message.sent" {
+            Some(
+                data.as_object_mut()
+                    .ok_or_else(internal)?
+                    .remove("session_id")
+                    .ok_or_else(internal)?,
+            )
+        } else {
+            None
+        };
         payload["notification"] = json!({
             "type":type_name(&app.config.app_id,kind)?,"for":recipient,
             "key":key,"data":data,
             "metadata":{"url":format!("{}/inbox",app.config.public_url)}
         });
+        if let Some(session_id) = session_id {
+            payload["notification"]["session_id"] = session_id;
+        }
     } else if payload["notification"]["type"] == format!("{}.{kind}", app.config.app_id) {
         // Keep the original for reconciliation. Reusing its key prevents a
         // second acceptance while Ting's 14-day idempotency receipt is alive.

@@ -17,8 +17,9 @@ Use `session_id` for feedback to the session that initiated an action, including
 message-send confirmation, action acknowledgement, progress, completion and
 failure. Include the initiating account UUID too and let Ting verify the
 pairing. Do not silently broadcast the result or substitute the newest session
-if the originating session has ended. Contacts does not currently expose these
-separate sender-side notification events.
+if the originating session has ended. Contacts 0.1.1 implements optional
+`messageSent` feedback; general action progress/completion events remain a
+pattern for future asynchronous operations.
 
 ## Recipient delivery and action feedback
 
@@ -38,14 +39,17 @@ confirmation; another session D belonging to the sender does not receive that
 confirmation. Sender devices can synchronize sent history independently without
 turning that synchronization into an action-completion alert.
 
-The implementation should keep these two delivery paths independent:
+Contacts keeps these two delivery paths independent:
 
 1. Commit the message, durable operation receipt and recipient notification
    outbox entry together. The recipient event has a stable message ID and event
    key, without any dependency on the sender's receiver session.
 2. Return the accepted result on the initiating HTTP request. That response is
    already specific to its caller; a synchronous send does not need a redundant
-   Ting acknowledgement. If work continues asynchronously, persist its result
+   Ting acknowledgement. Callers can explicitly request a Ting confirmation
+   with `session_id` (CLI: `messages send ... --session-id recv_...`). It reports
+   `status: accepted`, and does not claim the recipient has received/read the
+   message. If future work continues asynchronously, persist its result
    and queue a separate feedback event with the initiating account, receiver
    session, operation ID and its own event key.
 3. Validate the initiating session/account binding. Keep this address on the
@@ -57,6 +61,13 @@ The implementation should keep these two delivery paths independent:
    operation result by its original idempotency key/operation ID and refresh
    sent history. Never repeat the send with a fresh key merely because its
    confirmation was missed.
+
+The first accepted request pins the optional confirmation target. Retrying the
+same message/key returns that original receipt even if a different session ID
+is supplied; it does not create or retarget feedback. CLI automatic retries
+preserve the original target. A `session_gone` rejection marks the feedback
+outbox entry `expired`, while the message and recipient notification continue
+independently. A failed confirmation never changes recipient unread state.
 
 Account-wide live delivery alone is not the durability guarantee: no receiver
 may be connected when a message arrives. Contacts must keep the message and
@@ -127,12 +138,13 @@ polling; it is not part of this Contacts compatibility patch.
 | Internal event kind | Ting 0.4 type |
 | --- | --- |
 | `message.received` | `silicon-contacts.messageReceived` |
+| `message.sent` | `silicon-contacts.messageSent` (initiating session only) |
 | `birthday.reminded` | `silicon-contacts.birthdayReminded` |
 | `inbox.unread` | `silicon-contacts.inboxUnread` |
 
 Each type includes a payload schema. Messages set `from` to the authenticated
 sender UUID, so Ting sender preferences can apply; reminders are app-originated.
-All three remain account-wide. Contacts' existing mute/block decisions and
+Incoming messages and both reminders remain account-wide. Contacts' existing mute/block decisions and
 8 pm unread reminder remain independent of Ting's additional delivery policy.
 
 Pending frozen legacy envelopes retain their original bytes as
