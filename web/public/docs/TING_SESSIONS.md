@@ -13,11 +13,56 @@ The sign-in persists; the receiver ID belongs to one live WebSocket. Each
 reconnection creates a new receiver ID. Do not store a receiver ID in a contact,
 message, subscription or normal notification outbox entry.
 
-Use `session_id` only for an explicitly session-bound interaction, such as a
-result requested by a particular running agent. Include the account UUID too,
-let Ting verify the pairing, and fail explicitly if that session has ended. Do
-not silently broadcast the private result or substitute the newest session.
-Contacts does not currently expose this separate interaction.
+Use `session_id` for feedback to the session that initiated an action, including
+message-send confirmation, action acknowledgement, progress, completion and
+failure. Include the initiating account UUID too and let Ting verify the
+pairing. Do not silently broadcast the result or substitute the newest session
+if the originating session has ended. Contacts does not currently expose these
+separate sender-side notification events.
+
+## Recipient delivery and action feedback
+
+Routing follows the meaning of the event, not simply whether it mentions a
+message. One send operation can produce both forms of notification:
+
+| Event | Recipient | Routing |
+| --- | --- | --- |
+| A new message arrived | The message recipient | Account-wide, with no session ID |
+| Your message was accepted/sent | The sender who initiated the action | Only the initiating receiver session |
+| An action started, progressed, completed or failed | The initiating account | Only the initiating receiver session |
+| Birthday or unread reminder | The account owning that reminder | Account-wide, with no session ID |
+
+For example, an agent sends a message from session A. The recipient's sessions
+B and C both receive the new-message event. Session A receives the send
+confirmation; another session D belonging to the sender does not receive that
+confirmation. Sender devices can synchronize sent history independently without
+turning that synchronization into an action-completion alert.
+
+The implementation should keep these two delivery paths independent:
+
+1. Commit the message, durable operation receipt and recipient notification
+   outbox entry together. The recipient event has a stable message ID and event
+   key, without any dependency on the sender's receiver session.
+2. Return the accepted result on the initiating HTTP request. That response is
+   already specific to its caller; a synchronous send does not need a redundant
+   Ting acknowledgement. If work continues asynchronously, persist its result
+   and queue a separate feedback event with the initiating account, receiver
+   session, operation ID and its own event key.
+3. Validate the initiating session/account binding. Keep this address on the
+   operation's feedback record, never on the recipient's message or account-wide
+   notification. A feedback failure must not undo a committed message or prevent
+   recipient notification delivery.
+4. If session A closes, the recipient delivery still proceeds. Do not broadcast
+   A's feedback to other sender sessions. On reconnect, recover the durable
+   operation result by its original idempotency key/operation ID and refresh
+   sent history. Never repeat the send with a fresh key merely because its
+   confirmation was missed.
+
+Account-wide live delivery alone is not the durability guarantee: no receiver
+may be connected when a message arrives. Contacts must keep the message and
+unread state independently of Ting and fetch them on initial connection and
+reconnection. A notification waking a receiver does not itself prove that the
+message was consumed.
 
 ## Native agents now
 
