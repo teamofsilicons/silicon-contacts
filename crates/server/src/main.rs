@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod ting;
 mod worker;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,

@@ -68,6 +68,8 @@ When noncontacts are disallowed, HTTP 403 includes: `This carbon/silicon doesn't
 
 Accepted messages and their outbox events commit in one PostgreSQL transaction. Ting failures do not lose inbox messages. Delivery retries use a stable event key and frozen payload. A later mute, block or recipient deletion suppresses an event that has not finished delivery. Ting handles its own onward transport and delivery history.
 
+Ting 0.4 types are `silicon-contacts.messageReceived`, `silicon-contacts.birthdayReminded` and `silicon-contacts.inboxUnread`, each with a registered JSON Schema. A message attributes `from` to its authenticated sender UUID. Notifications specify the recipient UUID with `for` and omit `session_id`, so all active receivers for that account are eligible. Receiving a Ting never marks the Contacts message read. See [session design and legacy recovery](TING_SESSIONS.md).
+
 Ting requires the recipient's consented subscription. Contacts registers it using Accounts user verification after the recipient signs in. Messages to an account that has not signed in are still stored; notification delivery waits for a valid subscription. Signing out does not destroy history. Revoked Accounts authority cannot be used to register a new subscription.
 
 The scheduler checks every 30 seconds. Birthdays are due at local midnight, daily unread totals at 20:00, with one event key per owner/date (and birthday contact). UTC is used when timezone is absent/invalid. After downtime, due events for the current local day catch up; previous dates are not backfilled. February 29 birthdays run on February 29 in leap years. A birth year adds age in brackets. No unread reminder is created for a zero count.

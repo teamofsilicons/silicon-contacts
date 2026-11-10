@@ -26,7 +26,7 @@ pub async fn run(app: App) {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
-async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
+pub(crate) async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
     let p = app
         .app()
         .issue_app_verification(
@@ -42,14 +42,7 @@ async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
 }
 async fn register(app: &App) -> Result<()> {
     let proof = proof(app, "types.manage", "contacts-catalog").await?;
-    for (kind, desc) in [
-        (
-            "message.received",
-            "A Carbon or Silicon sent you a message.",
-        ),
-        ("birthday.reminded", "A saved contact has a birthday today."),
-        ("inbox.unread", "Your daily unread message count."),
-    ] {
+    for kind in ting::KINDS {
         let r = app
             .http
             .post(format!(
@@ -57,21 +50,17 @@ async fn register(app: &App) -> Result<()> {
                 app.config.ting_url, app.config.app_id
             ))
             .bearer_auth(&proof)
-            .json(&json!({"type":format!("{}.{kind}",app.config.app_id),"description":desc}))
+            .json(&ting::definition(&app.config.app_id, kind)?)
             .send()
             .await?;
         if !r.status().is_success() {
-            let status = r.status();
-            let v: Value = r.json().await.unwrap_or_default();
-            if !(status.as_u16() == 409
-                && (v["error"]["code"] == "type_exists" || v["code"] == "type_exists"))
-            {
-                return Err(Error::new(
-                    503,
-                    "ting_catalog_pending",
-                    "Ting notification types could not be registered.",
-                ));
-            }
+            // Ting 0.4 returns 200 for an identical definition. A 409 means a
+            // conflicting schema/description and must not be treated as ready.
+            return Err(Error::new(
+                503,
+                "ting_catalog_pending",
+                "Ting notification types could not be registered.",
+            ));
         }
     }
     Ok(())
@@ -191,9 +180,7 @@ async fn deliver(app: &App) -> Result<()> {
                 p["sender_label"] = json!(name.unwrap_or_else(|| format!("{public_id} (unsaved)")));
             }
         }
-        if p["notification"].is_null() {
-            let data = p.clone();
-            p["notification"] = json!({"type":format!("{}.{kind}",app.config.app_id),"for":recipient,"key":key,"data":data,"metadata":{"url":format!("{}/inbox",app.config.public_url)}});
+        if ting::prepare(app, &kind, &recipient, &key, &mut p)? {
             sqlx::query("UPDATE outbox SET payload=$2 WHERE id=$1")
                 .bind(id)
                 .bind(&p)
@@ -208,6 +195,20 @@ async fn deliver(app: &App) -> Result<()> {
             .await?;
         tx.commit().await?;
         let result = async {
+            if let Some(original) = p.get("legacy_notification") {
+                if ting::legacy_accepted(app, original).await? {
+                    return Ok(());
+                }
+                // The original might have been accepted but no longer appear in
+                // history. Never risk replay after its deduplication window.
+                if row.get::<i64, _>("created_at") <= now() - 14 * 24 * 60 * 60 + 60 {
+                    return Err(Error::new(
+                        503,
+                        "ting_legacy_review_required",
+                        "The original Ting receipt may have expired; review before resending.",
+                    ));
+                }
+            }
             let proof = proof(app, "tings.send", &key).await?;
             let r = app
                 .http
@@ -217,13 +218,21 @@ async fn deliver(app: &App) -> Result<()> {
                 .send()
                 .await?;
             if !r.status().is_success() {
+                let status = r.status().as_u16();
+                let body: Value = r.json().await.unwrap_or_default();
+                let code = body["error"]["code"]
+                    .as_str()
+                    .or_else(|| body["code"].as_str())
+                    .filter(|code| {
+                        code.len() <= 80
+                            && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    })
+                    .map(|code| format!("ting_{code}"))
+                    .unwrap_or_else(|| "ting_pending".into());
                 return Err(Error::new(
                     503,
-                    "ting_pending",
-                    format!(
-                        "Ting returned HTTP {}. Delivery will retry.",
-                        r.status().as_u16()
-                    ),
+                    &code,
+                    format!("Ting returned HTTP {}. Delivery will retry.", status),
                 ));
             }
             Ok::<_, Error>(())

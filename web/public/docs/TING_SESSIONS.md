@@ -1,0 +1,106 @@
+# Ting sessions in Contacts
+
+## Delivery decision
+
+Normal messages, birthdays and unread reminders belong to an account. Send one
+notification with `for` set to the recipient's immutable UUID and omit
+`session_id`. Ting fans it out to that account's currently active receivers.
+Do not list receivers and send once per session: that creates multiple durable
+notifications and races with connections opening and closing.
+
+An Accounts/Contacts sign-in and a Ting receiver session have different lifetimes.
+The sign-in persists; the receiver ID belongs to one live WebSocket. Each
+reconnection creates a new receiver ID. Do not store a receiver ID in a contact,
+message, subscription or normal notification outbox entry.
+
+Use `session_id` only for an explicitly session-bound interaction, such as a
+result requested by a particular running agent. Include the account UUID too,
+let Ting verify the pairing, and fail explicitly if that session has ended. Do
+not silently broadcast the private result or substitute the newest session.
+Contacts does not currently expose this separate interaction.
+
+## Native agents now
+
+Use an authenticated `ting listen` per active consumer, with that agent's
+private profile and the API origin belonging to its saved Ting sign-in:
+
+```sh
+SILICON_HOME=/path/to/agent-home \
+  ting --api-url https://ting.teamofsilicons.com listen --json
+```
+
+The command prints its new receiver ID and answers Ting's heartbeat. With a
+saved account, omit `--app`; that option registers anonymous receivers rather
+than filtering an authenticated account. A trusted local agent can filter
+received events by the `silicon-contacts.` prefix. This is not an authorization
+boundary: that agent's Ting login can receive its other subscribed apps too.
+
+Ting 0.4's CLI exits on transport failure. A supervising consumer should reconnect
+with bounded exponential backoff and jitter, record the new ID, and refetch
+Contacts messages on every connection. Use message IDs to deduplicate, and only
+mark a Contacts message read after explicit consumption. Direct receiver events
+do not provide the durable hook acknowledgement protocol. A service requiring
+durable local forwarding should keep a Ting webhook with a persistent queue.
+
+## Browser receiver proposal — not implemented
+
+The current browser polls Contacts every five seconds. Replacing this with push
+needs an app-scoped receiving capability in Ting; the existing Contacts cookie,
+Accounts user proof and Ting login are not interchangeable. Ting 0.4's receiver
+registration authenticates a full Ting session and can expose notifications
+from every subscribed app. Do not copy full Ting credentials into Contacts'
+JavaScript or loosen Ting's origin checks to work around that boundary.
+
+The proposed integration is:
+
+1. Ting accepts a short-lived receiving grant derived from the user's Contacts
+   consent. It binds the immutable account, issuing app `silicon-contacts`,
+   receiving scope and allowed browser origin. It permits only that app's
+   notifications and no inbox/preferences/subscription management. Revocation
+   and expiry end the receiver; renewal rechecks consent.
+2. A visible Contacts tab opens an authenticated receiver using that grant in a
+   WebSocket frame, never a URL or browser persistent storage. One receiver per
+   tab is sufficient initially. Sharing a connection between tabs is optional
+   optimization, not an identity requirement.
+3. Notifications trigger a coalesced Contacts message/unread refetch. Contacts
+   remains the authority for content, mute/block rules and semantic read state;
+   receiving a Ting does not mark a message read.
+4. Fetch immediately on initial connection, reconnection and return to a visible
+   tab. Keep a slower polling fallback while disconnected. Close old sockets
+   and cancel outstanding refreshes on logout/account switch; generation checks
+   prevent a previous account's late events updating the new account's UI.
+5. Reconnect with jitter, show a quiet degraded state during outages, and keep
+   the inbox usable. Do not depend on live-session replay for missed messages.
+
+Verify with two tabs, two agents, multiple accounts, offline sends, reconnects,
+revocation, silent digests, duplicate events and logout during a pending fetch.
+The granting/receiving capability belongs in Ting before the browser stops
+polling; it is not part of this Contacts compatibility patch.
+
+## Publisher compatibility implemented here
+
+| Internal event kind | Ting 0.4 type |
+| --- | --- |
+| `message.received` | `silicon-contacts.messageReceived` |
+| `birthday.reminded` | `silicon-contacts.birthdayReminded` |
+| `inbox.unread` | `silicon-contacts.inboxUnread` |
+
+Each type includes a payload schema. Messages set `from` to the authenticated
+sender UUID, so Ting sender preferences can apply; reminders are app-originated.
+All three remain account-wide. Contacts' existing mute/block decisions and
+8 pm unread reminder remain independent of Ting's additional delivery policy.
+
+Pending frozen legacy envelopes retain their original bytes as
+`legacy_notification`. The worker scans app-owned sent history by recipient,
+then fetches and compares an exact matching event key. Accepted originals are
+marked sent locally without creating another notification. A missing original
+can be resubmitted with the new type and the same key only within the original
+14-day idempotency window, with a margin. Lookup failure, differing history or
+an expired window leaves the event pending for retry/operator review. Already
+sent/suppressed rows are untouched. No database migration is required.
+
+Before production rollout, inspect pending rows and any Ting preferences tied
+to the old type names. Renaming a type does not transfer recipient-specific
+Ting type preferences; coordinate that preservation in Ting rather than
+overwriting user choices from Contacts. Account/app-wide Ting preferences and
+Contacts' own mute/block rules keep their existing identities.

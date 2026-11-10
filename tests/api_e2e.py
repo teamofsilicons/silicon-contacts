@@ -92,6 +92,15 @@ def main():
  check(ok('/v1/messages',a)['unread']==0,'mark all as read clears unread count')
  eventually(lambda:len(ok('/test/events',base=FIXTURE))>=2,'messages handed off to Ting')
  check(any(x['data'].get('sender_label')=='Bobby' for x in ok('/test/events',base=FIXTURE)),'Ting carries the recipient’s saved sender label')
+ events=ok('/test/events',base=FIXTURE)
+ check(all(x['type']=='silicon-contacts.messageReceived' and x['from']==BOB and x['for']==ALICE and 'session_id' not in x for x in events),'messages use Ting 0.4 names, sender attribution and account-wide session delivery')
+ catalog=ok('/test/types',base=FIXTURE)
+ check({x['type'] for x in catalog}=={'silicon-contacts.messageReceived','silicon-contacts.birthdayReminded','silicon-contacts.inboxUnread'} and all(x['schema']['required'] for x in catalog),'all three notification types register payload schemas')
+ sample=events[0]
+ check(call('/v1/tings',method='POST',body={**sample,'type':'silicon-contacts.message.received','key':'invalid-legacy'},base=FIXTURE)[0]==422,'Ting fixture rejects legacy names instead of masking compatibility regressions')
+ check(call('/v1/tings',method='POST',body={**sample,'data':{},'key':'invalid-schema'},base=FIXTURE)[0]==422,'Ting fixture enforces the registered message schema')
+ for name,data in [('birthdayReminded',{'contact':BOB,'name':'Buddy','age':None,'body':'Birthday today','date':'2026-11-10'}),('inboxUnread',{'unread':3,'body':'Three unread','date':'2026-11-10'})]:
+  check(call('/v1/tings',method='POST',body={'type':'silicon-contacts.'+name,'for':ALICE,'key':'schema-'+name,'data':data},base=FIXTURE)[0]==201,'registered schema accepts '+name+' payload')
  ok('/v1/relationships/'+BOB,a,'PUT',{'muted':True})
  status,muted=send(b,'c:alice','Quiet message')
  check(status==200 and muted['notification']=='muted','specific saved contact mute stores without Ting')
@@ -133,6 +142,7 @@ def main():
  eventually(lambda:int(db("SELECT attempts FROM outbox WHERE payload->>'message_id'='"+pending['id']+"'"))>0,'Ting failure recorded in durable outbox')
  ok('/test/ting',method='POST',body={'fail':False},base=FIXTURE)
  eventually(lambda:any(x['data'].get('message_id')==pending['id'] for x in ok('/test/events',base=FIXTURE)),'queued notification recovers after Ting outage')
+ legacy_recovery(b)
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+ALICE+"'")
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'expired local session refreshes through Accounts')
  ok('/test/expire-refresh',method='POST',body={},base=FIXTURE)
@@ -158,4 +168,42 @@ def main():
  check(call('/v1/auth/slt',method='POST',body={'slt':'slt_test_eve'})[0]==401,'replaying old SLT cannot revive a signed-out session')
  check(call('/auth/callback?state=forged&code=fake')[0]==400,'OAuth callback refuses forged state')
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def legacy_recovery(sender_token):
+ def quote(value):return "'"+value.replace("'","''")+"'"
+ def frozen(label,age=0):
+  _,message=send(sender_token,'c:alice',label)
+  mid=message['id'];key='message:'+mid
+  data={'message_id':mid,'sender':BOB,'body':label,'sender_label':'Bob via app'}
+  original={'type':'silicon-contacts.message.received','for':ALICE,'key':key,'data':data,'metadata':{'url':BASE+'/inbox'}}
+  payload={**data,'notification':original}
+  db("UPDATE outbox SET payload="+quote(json.dumps(payload))+"::jsonb,attempts=1,next_at="+str(int(time.time())+3600)+",created_at="+str(int(time.time())-age)+" WHERE event_key="+quote(key))
+  return original
+ def ready(original):db('UPDATE outbox SET next_at=0 WHERE event_key='+quote(original['key']))
+ def state(original):return db('SELECT status FROM outbox WHERE event_key='+quote(original['key']))
+ ok('/test/ting',method='POST',body={'fail':True},base=FIXTURE)
+ unsent=frozen('Legacy unsent message')
+ accepted=frozen('Legacy accepted but response lost')
+ expired=frozen('Legacy outcome beyond the receipt window',15*86400)
+ conflicting=frozen('Legacy key conflict')
+ ok('/test/seed-event',method='POST',body=accepted,base=FIXTURE)
+ ok('/test/seed-event',method='POST',body={**conflicting,'data':{**conflicting['data'],'body':'Different accepted body'}},base=FIXTURE)
+ # Force reconciliation to follow a cursor, as the real sent API omits data in lists.
+ for i in range(101):ok('/test/seed-event',method='POST',body={**accepted,'key':'history-filler-'+str(i)},base=FIXTURE)
+ ok('/test/ting',method='POST',body={'fail':False,'history_fail':True},base=FIXTURE)
+ ready(unsent)
+ eventually(lambda:db('SELECT last_error FROM outbox WHERE event_key='+quote(unsent['key']))=='ting_legacy_lookup_pending','uncertain legacy history prevents an unsafe resend')
+ check(not any(v['key']==unsent['key'] for v in ok('/test/events',base=FIXTURE)),'history failure leaves the original notification pending')
+ ok('/test/ting',method='POST',body={'history_fail':False},base=FIXTURE)
+ for original in [unsent,accepted,expired,conflicting]:ready(original)
+ eventually(lambda:state(unsent)=='sent' and state(accepted)=='sent','legacy pending requests recover and accepted requests reconcile across history pages')
+ records=ok('/test/events',base=FIXTURE)
+ replacement=next(v for v in records if v['key']==unsent['key'])
+ check(replacement['type']=='silicon-contacts.messageReceived' and replacement['data']==unsent['data'] and replacement['from']==BOB and replacement['key']==unsent['key'],'legacy upgrade preserves payload and idempotency key while adding the current type and sender')
+ check(next(v for v in records if v['key']==accepted['key'])==accepted,'accepted legacy message is not duplicated or rewritten')
+ saved=json.loads(db('SELECT payload FROM outbox WHERE event_key='+quote(unsent['key'])))
+ check(saved['legacy_notification']==unsent and 'legacy_notification' not in replacement['data'],'original frozen envelope stays private for recovery')
+ for original,label in [(expired,'expired legacy receipt'),(conflicting,'mismatched accepted history')]:
+  eventually(lambda:db('SELECT last_error FROM outbox WHERE event_key='+quote(original['key']))=='ting_legacy_review_required',label+' requires review without a duplicate send')
+ check(not any(v['key']==expired['key'] for v in ok('/test/events',base=FIXTURE)),'legacy recovery never reissues an unprovable expired request')
 if __name__=='__main__':main()
