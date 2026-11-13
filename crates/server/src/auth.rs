@@ -1,6 +1,7 @@
 use super::*;
 use axum::{
     extract::{Query, Request, State},
+    http::HeaderValue,
     middleware::Next,
     response::Redirect,
     routing::post,
@@ -8,6 +9,8 @@ use axum::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use silicon_accounts_client::{ProofVerification, types::ProofKind};
 use std::collections::HashMap;
+/// How long a browser has to finish a sign-in it started.
+pub const SIGN_IN_SECONDS: i64 = 600;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/auth/start", get(start))
@@ -33,18 +36,23 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
         }
     }
     let mut response = next.run(req).await;
-    response
-        .headers_mut()
-        .insert("x-content-type-options", "nosniff".parse().unwrap());
-    response
-        .headers_mut()
-        .insert("referrer-policy", "no-referrer".parse().unwrap());
-    response
-        .headers_mut()
-        .insert("x-frame-options", "DENY".parse().unwrap());
-    response
-        .headers_mut()
-        .insert("cache-control", "no-store".parse().unwrap());
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("x-frame-options", "DENY"),
+        ("cache-control", "no-store"),
+        // Code and data load only from this origin; account pictures may be remote.
+        // Inline styles stay allowed because the dialog components inject them.
+        (
+            "content-security-policy",
+            "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; \
+             object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        ),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
     response
 }
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -95,14 +103,41 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     let uuid = string(profile, "uuid")?;
     let id = string(profile, "id")?;
     let tz = profile["timezone"].as_str().unwrap_or("UTC");
-    sqlx::query("INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END,updated_at=$5").bind(uuid).bind(id).bind(public_profile(profile)).bind(tz).bind(now()).bind(profile.get("timezone").is_some()).execute(&app.db).await?;
+    sqlx::query(
+        "INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) \
+         VALUES($1,$2,$3,$4,$5) \
+         ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,updated_at=$5,\
+         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END",
+    )
+    .bind(uuid)
+    .bind(id)
+    .bind(public_profile(profile))
+    .bind(tz)
+    .bind(now())
+    .bind(profile.get("timezone").is_some())
+    .execute(&app.db)
+    .await?;
     sqlx::query("INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING")
         .bind(uuid)
         .execute(&app.db)
         .await?;
     Ok(())
 }
+/// Stores the signed-in account's current Accounts profile and returns it.
+pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
+    let info = app.app().userinfo(access_token).await?;
+    let timezone = info
+        .account
+        .timezone
+        .clone()
+        .unwrap_or_else(|| "UTC".into());
+    let mut profile = serde_json::to_value(info.account).map_err(|_| internal())?;
+    profile["timezone"] = json!(timezone);
+    identity(app, &profile).await?;
+    Ok(profile)
+}
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
+    let id = id.trim();
     let mut p = if id.starts_with("c:") || id.starts_with("si:") {
         app.app().lookup_by_id(id).await?
     } else {
@@ -237,31 +272,25 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
             "Your Accounts session has ended. Sign in again.",
         ));
     }
-    let info = app.app().userinfo(access).await?;
-    let timezone = info
-        .account
-        .timezone
-        .clone()
-        .unwrap_or_else(|| "UTC".into());
-    let mut profile = serde_json::to_value(info.account).map_err(|_| internal())?;
-    profile["timezone"] = json!(timezone);
-    identity(app, &profile).await?;
+    let profile = sync_identity(app, access).await?;
     Ok(Actor {
         uuid: string(&profile, "uuid")?.into(),
         profile,
     })
 }
 async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
-    let info = app.app().userinfo(string(v, "access_token")?).await?;
-    let timezone = info
-        .account
-        .timezone
-        .clone()
-        .unwrap_or_else(|| "UTC".into());
-    let mut profile = serde_json::to_value(info.account).map_err(|_| internal())?;
-    profile["timezone"] = json!(timezone);
-    identity(app, &profile).await?;
-    sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(hash) DO NOTHING").bind(hash(token)).bind(string(&profile,"uuid")?).bind(app.seal(v)?).bind(now()).bind(expiry(v)).execute(&app.db).await?;
+    let profile = sync_identity(app, string(v, "access_token")?).await?;
+    sqlx::query(
+        "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$2,$3,$4,$5) \
+         ON CONFLICT(hash) DO NOTHING",
+    )
+    .bind(hash(token))
+    .bind(string(&profile, "uuid")?)
+    .bind(app.seal(v)?)
+    .bind(now())
+    .bind(expiry(v))
+    .execute(&app.db)
+    .await?;
     let revoked: bool = sqlx::query_scalar("SELECT revoked FROM sessions WHERE hash=$1")
         .bind(hash(token))
         .fetch_one(&app.db)
@@ -311,7 +340,7 @@ async fn start(State(app): State<App>) -> Result<Response> {
     let mut r = Redirect::to(url.as_str()).into_response();
     r.headers_mut().insert(
         "set-cookie",
-        set_cookie(&app, "sc_login", &state, 600)
+        set_cookie(&app, "sc_login", &state, SIGN_IN_SECONDS)
             .parse()
             .map_err(|_| internal())?,
     );
@@ -336,7 +365,7 @@ async fn callback(
     let row =
         sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2 FOR UPDATE")
             .bind(hash(state))
-            .bind(now() - 600)
+            .bind(now() - SIGN_IN_SECONDS)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| {
@@ -406,12 +435,26 @@ async fn me(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
 async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     let token = session_token(&h)
         .ok_or_else(|| Error::new(401, "sign_in_required", "No session to sign out."))?;
-    let v = tokens(&app, &hash(&token)).await?;
-    app.app().revoke(string(&v, "access_token")?).await?;
-    sqlx::query("UPDATE sessions SET revoked=true WHERE hash=$1")
-        .bind(hash(&token))
+    let session = hash(&token);
+    let upstream = async {
+        let v = tokens(&app, &session).await?;
+        app.app().revoke(string(&v, "access_token")?).await?;
+        Ok::<_, Error>(())
+    }
+    .await;
+    // The local session ends even when Accounts cannot be reached or has already ended it.
+    let ended = sqlx::query("UPDATE sessions SET revoked=true WHERE hash=$1 AND NOT revoked")
+        .bind(&session)
         .execute(&app.db)
-        .await?;
+        .await?
+        .rows_affected()
+        > 0;
+    if let Err(e) = upstream {
+        if !ended {
+            return Err(e);
+        }
+        tracing::warn!(code=%e.code,"Accounts revocation failed; the local session has ended");
+    }
     let mut r = Json(json!({"signed_out":true})).into_response();
     r.headers_mut().insert(
         "set-cookie",

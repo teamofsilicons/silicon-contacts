@@ -36,10 +36,12 @@ def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shuti
 def main():
  ok('/test/reset',method='POST',body={},base=FIXTURE)
  db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
+ db("INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at) VALUES('abandoned','x','x',0)")
  for who,id in [('alice','c:alice'),('bob','si:bob'),('eve','c:eve')]:ok('/test/profile',method='POST',body={'who':who,'changes':{'id':id}},base=FIXTURE)
  check(ok('/health')['ok'],'readiness checks the database')
  check(call('/v1/no-such-endpoint')[0]==404,'unknown API routes return a JSON 404')
  check(call('/v1/contacts')[0]==401,'anonymous address-book access refused')
+ with urllib.request.urlopen(BASE+'/inbox',timeout=20) as page:check(page.status==200 and "default-src 'self'" in page.headers.get('content-security-policy',''),'deep links serve the app under a content security policy')
  tokens={who:ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_'+who})['session_token'] for who in ['alice','bob','eve']}
  a,b,e=tokens['alice'],tokens['bob'],tokens['eve']
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'SLT sign-in uses stable Accounts UUID')
@@ -56,6 +58,7 @@ def main():
  looked_up=ok('/v1/lookup?q=si:bob',a)
  check(looked_up['pfp_url']==photo_url and looked_up['display_name']=='Bob Assistant','thin Accounts identity lookup is enriched from consented app profile')
  check(ok('/v1/contacts',a)['items'][0]['account']['pfp_url']==photo_url,'saved contact uses current Accounts profile picture')
+ check(ok('/v1/lookup?q=%20si:bob%20',a)['uuid']==BOB,'surrounding whitespace does not change which ID is looked up')
  ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'access_removed'}},base=FIXTURE)
  check(ok('/v1/lookup?q=si:bob',a)['pfp_url']=='','removed app access clears the Accounts profile picture')
  ok('/test/member',method='POST',body={'who':'bob','changes':{'status':'active','granted_scopes':[]}},base=FIXTURE)
@@ -87,6 +90,8 @@ def main():
  check(call('/v1/contacts',a,'POST',{**contact,'birthday_year':2025})[0]==422,'invalid dated leap-day birthday refused')
  check(call('/v1/contacts',a,'POST',{**contact,'photo_id':'another-user-photo'})[0]==422,'unowned custom photo cannot be assigned')
  check(call('/v1/contacts',a,'POST',{**contact,'id':'c:alice'})[0]==422,'self-contact rejected')
+ check(call('/v1/contacts/si:bob',a,'DELETE')[0]==404 and ok('/v1/contacts',a)['total']==1,'removal that matches no saved UUID is reported, not shown as success')
+ db("INSERT INTO outbox(event_key,recipient,kind,payload,created_at) VALUES('undeliverable','"+ALICE+"','unknown.kind','{}',0)")
  status,m=send(b,'c:alice','Hello Alice')
  check(status==200,'Silicon sends a message to a Carbon')
  key=str(uuid.uuid4())
@@ -104,6 +109,7 @@ def main():
  ok('/v1/messages/read',a,'POST',{'all':True})
  check(ok('/v1/messages',a)['unread']==0,'mark all as read clears unread count')
  eventually(lambda:len(ok('/test/events',base=FIXTURE))>=2,'messages handed off to Ting')
+ check(db("SELECT last_error FROM outbox WHERE event_key='undeliverable'")=='internal_error','an undeliverable event backs off instead of blocking the events queued behind it')
  check(any(x['data'].get('sender_label')=='Bobby' for x in ok('/test/events',base=FIXTURE)),'Ting carries the recipient’s saved sender label')
  events=ok('/test/events',base=FIXTURE)
  check(all(x['type']=='silicon-contacts.messageReceived' and x['from']==BOB and x['for']==ALICE and 'session_id' not in x for x in events),'messages use Ting 0.4 names, sender attribution and account-wide session delivery')
@@ -180,10 +186,19 @@ def main():
   r=subprocess.run(base+['messages','send','si:bobby','--text','CLI session confirmation','--session-id','recv_eve'],text=True,capture_output=True)
   check(r.returncode==0 and json.loads(r.stdout)['confirmation_session_id']=='recv_eve','CLI sends with its initiating Ting session')
   check(oct(os.stat(home+'/.contacts/session.json').st_mode&0o777)=='0o600','CLI session file is private')
+  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby','nickname':'B'}),text=True,capture_output=True);check(r.returncode==1 and 'nickname' in r.stdout,'CLI reports why the server rejected input')
+  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby'}),text=True,capture_output=True);check(r.returncode==0,'CLI saves a contact from stdin')
+  r=subprocess.run(base+['messages','delete','../contacts/'+BOB],text=True,capture_output=True)
+  check(r.returncode==1 and subprocess.run(base+['contacts','get',BOB],capture_output=True).returncode==0,'a crafted message ID cannot reach another endpoint')
  ok('/v1/auth/logout',e,'POST',{})
  check(call('/v1/me',e)[0]==401,'revoked Contacts session cannot read data')
  check(call('/v1/auth/slt',method='POST',body={'slt':'slt_test_eve'})[0]==401,'replaying old SLT cannot revive a signed-out session')
  check(call('/auth/callback?state=forged&code=fake')[0]==400,'OAuth callback refuses forged state')
+ o=ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_outsider'})['session_token']
+ ok('/test/sign-out',method='POST',body={'who':'outsider'},base=FIXTURE)
+ db("UPDATE sessions SET expires_at=0 WHERE owner='"+outsider+"'")
+ check(call('/v1/auth/logout',o,'POST',{})[0]==200 and db("SELECT revoked FROM sessions WHERE owner='"+outsider+"'")=='t','sign-out ends the local session even after Accounts has ended its own')
+ eventually(lambda:db("SELECT count(*) FROM oauth_flows WHERE state_hash='abandoned'")=='0','abandoned sign-in attempts are purged')
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
 
 def session_delivery(sender_token):

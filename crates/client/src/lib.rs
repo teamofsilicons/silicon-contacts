@@ -13,6 +13,15 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+impl Error {
+    fn local(code: &str, message: &str) -> Self {
+        Self {
+            status: 0,
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct Client {
@@ -22,16 +31,17 @@ pub struct Client {
 }
 impl Client {
     pub fn new(url: &str) -> Result<Self> {
+        let url = reqwest::Url::parse(url)
+            .ok()
+            // Only http(s) URLs have the path segments every request below relies on.
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| Error::local("invalid_url", "Enter an absolute Contacts API URL."))?;
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .map_err(network)?,
-            url: reqwest::Url::parse(url).map_err(|_| Error {
-                status: 0,
-                code: "invalid_url".into(),
-                message: "Enter an absolute Contacts API URL.".into(),
-            })?,
+            url,
             authorization: None,
         })
     }
@@ -51,49 +61,61 @@ impl Client {
         key: Option<&str>,
     ) -> Result<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
-            return Err(Error {
-                status: 0,
-                code: "invalid_path".into(),
-                message: "Use an absolute API path on this Contacts server.".into(),
-            });
+            return Err(Error::local(
+                "invalid_path",
+                "Use an absolute API path on this Contacts server.",
+            ));
         }
-        let url = self.url.join(path).map_err(|_| Error {
-            status: 0,
-            code: "invalid_path".into(),
-            message: "Invalid API path.".into(),
-        })?;
-        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| Error {
-            status: 0,
-            code: "invalid_method".into(),
-            message: "Invalid HTTP method.".into(),
-        })?;
+        let url = self
+            .url
+            .join(path)
+            .map_err(|_| Error::local("invalid_path", "Invalid API path."))?;
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| Error::local("invalid_method", "Invalid HTTP method."))?;
         let mut r = self.http.request(method, url);
-        if let Some(auth) = &self.authorization {
-            r = r.header("authorization", auth)
-        }
         if let Some(v) = body {
             r = r.json(&v)
         }
         if let Some(k) = key {
             r = r.header("idempotency-key", k)
         }
-        let response = r.send().await.map_err(network)?;
-        let status = response.status().as_u16();
-        let value: Value = response.json().await.map_err(network)?;
-        if status >= 400 {
-            return Err(Error {
-                status,
-                code: value["error"]["code"]
-                    .as_str()
-                    .unwrap_or("request_failed")
-                    .into(),
-                message: value["error"]["message"]
-                    .as_str()
-                    .unwrap_or("Request failed. Please retry.")
-                    .into(),
-            });
+        self.execute(r).await?.json().await.map_err(network)
+    }
+    /// Sends with the caller's credential and turns any HTTP error into [`Error`].
+    async fn execute(&self, mut request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        if let Some(auth) = &self.authorization {
+            request = request.header("authorization", auth);
         }
-        Ok(value)
+        let response = request.send().await.map_err(network)?;
+        let status = response.status().as_u16();
+        if status < 400 {
+            return Ok(response);
+        }
+        // Rejected input and proxies answer in plain text, not the JSON error shape.
+        let text = response.text().await.unwrap_or_default();
+        let value: Value = serde_json::from_str(&text).unwrap_or_default();
+        let plain = text.trim();
+        Err(Error {
+            status,
+            code: value["error"]["code"]
+                .as_str()
+                .unwrap_or("request_failed")
+                .into(),
+            message: value["error"]["message"]
+                .as_str()
+                .or((!plain.is_empty() && !plain.starts_with('<')).then_some(plain))
+                .unwrap_or("Request failed. Please retry.")
+                .chars()
+                .take(300)
+                .collect(),
+        })
+    }
+    /// The path of one item: `id` becomes a single percent-encoded segment, so an ID
+    /// containing `../`, `?` or `#` can never address a different endpoint.
+    fn item(&self, collection: &str, id: &str) -> String {
+        let mut url = self.url.join(collection).unwrap();
+        url.path_segments_mut().unwrap().pop_if_empty().push(id);
+        url.path().into()
     }
     pub async fn login(&self, slt: &str) -> Result<Value> {
         self.request("POST", "/v1/auth/slt", Some(json!({"slt":slt})), None)
@@ -101,45 +123,48 @@ impl Client {
     }
     /// Upload a private contact picture. PNG, JPEG and WebP are supported, up to 5 MB.
     pub async fn upload_photo(&self, bytes: Vec<u8>) -> Result<Value> {
-        let mut request = self
+        let request = self
             .http
             .post(self.url.join("/v1/photos").unwrap())
             .multipart(reqwest::multipart::Form::new().part(
                 "file",
                 reqwest::multipart::Part::bytes(bytes).file_name("contact-photo"),
             ));
-        if let Some(auth) = &self.authorization {
-            request = request.header("authorization", auth);
-        }
-        let response = request.send().await.map_err(network)?;
-        let status = response.status().as_u16();
-        let value: Value = response.json().await.map_err(network)?;
-        if status >= 400 {
-            return Err(response_error(status, &value));
-        }
-        Ok(value)
+        self.execute(request).await?.json().await.map_err(network)
     }
     /// Download one of the caller's pictures as PNG bytes.
     pub async fn photo(&self, id: &str) -> Result<Vec<u8>> {
-        let mut url = self.url.join("/v1/photos/").unwrap();
-        url.path_segments_mut().unwrap().pop_if_empty().push(id);
-        let mut request = self.http.get(url);
-        if let Some(auth) = &self.authorization {
-            request = request.header("authorization", auth);
-        }
-        let response = request.send().await.map_err(network)?;
-        let status = response.status().as_u16();
-        if status >= 400 {
-            let value: Value = response.json().await.map_err(network)?;
-            return Err(response_error(status, &value));
-        }
+        let url = self.url.join(&self.item("/v1/photos/", id)).unwrap();
+        let response = self.execute(self.http.get(url)).await?;
         Ok(response.bytes().await.map_err(network)?.to_vec())
     }
     pub async fn me(&self) -> Result<Value> {
         self.request("GET", "/v1/me", None, None).await
     }
+    /// Resolve a c:id, si:id or UUID to its account.
+    pub async fn lookup(&self, id: &str) -> Result<Value> {
+        let mut url = self.url.join("/v1/lookup").unwrap();
+        url.query_pairs_mut().append_pair("q", id);
+        let query = url.query().unwrap_or_default();
+        self.request("GET", &format!("/v1/lookup?{query}"), None, None)
+            .await
+    }
     pub async fn contacts(&self) -> Result<Value> {
         self.all("/v1/contacts").await
+    }
+    pub async fn contact(&self, id: &str) -> Result<Value> {
+        self.request("GET", &self.item("/v1/contacts/", id), None, None)
+            .await
+    }
+    /// Remove a saved contact by its account UUID.
+    pub async fn remove_contact(&self, uuid: &str) -> Result<Value> {
+        self.request("DELETE", &self.item("/v1/contacts/", uuid), None, None)
+            .await
+    }
+    /// Delete the caller's copy of a message.
+    pub async fn delete_message(&self, id: &str) -> Result<Value> {
+        self.request("DELETE", &self.item("/v1/messages/", id), None, None)
+            .await
     }
     pub async fn messages(&self) -> Result<Value> {
         self.all("/v1/messages").await
@@ -206,34 +231,37 @@ impl Client {
         muted: Option<bool>,
         blocked: Option<bool>,
     ) -> Result<Value> {
-        let mut path = self.url.join("/v1/relationships/").unwrap();
-        path.path_segments_mut().unwrap().pop_if_empty().push(id);
         self.request(
             "PUT",
-            path.path(),
+            &self.item("/v1/relationships/", id),
             Some(json!({"muted":muted,"blocked":blocked})),
             None,
         )
         .await
     }
 }
-fn response_error(status: u16, value: &Value) -> Error {
-    Error {
-        status,
-        code: value["error"]["code"]
-            .as_str()
-            .unwrap_or("request_failed")
-            .into(),
-        message: value["error"]["message"]
-            .as_str()
-            .unwrap_or("Request failed. Please retry.")
-            .into(),
-    }
-}
 fn network(_: reqwest::Error) -> Error {
-    Error {
-        status: 0,
-        code: "connection_failed".into(),
-        message: "Contacts could not be reached. Retry with the same idempotency key.".into(),
+    Error::local(
+        "connection_failed",
+        "Contacts could not be reached. Retry with the same idempotency key.",
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ids_cannot_address_other_endpoints() {
+        let client = Client::new("https://contacts.example").unwrap();
+        assert_eq!(
+            client.item("/v1/messages/", "../contacts/a?b#c"),
+            "/v1/messages/..%2Fcontacts%2Fa%3Fb%23c"
+        );
+        assert_eq!(
+            client.item("/v1/contacts/", "c:alice"),
+            "/v1/contacts/c:alice"
+        );
+        // A bare parent reference is dropped, leaving the collection itself.
+        assert_eq!(client.item("/v1/messages/", ".."), "/v1/messages");
+        assert!(Client::new("mailto:someone").is_err());
     }
 }

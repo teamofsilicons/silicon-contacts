@@ -260,11 +260,15 @@ async fn run(args: Args) -> anyhow::Result<Value> {
     let v = match args.command {
         Command::Whoami => client.me().await?,
         Command::Logout => {
-            let v = client
+            let result = client
                 .request("POST", "/v1/auth/logout", Some(json!({})), None)
-                .await?;
+                .await;
+            // A session the server no longer accepts is already signed out: forget it too.
+            if matches!(&result, Err(e) if e.status != 401) {
+                result?;
+            }
             std::fs::remove_file(state_path)?;
-            v
+            json!({"signed_out":true})
         }
         Command::Contacts(c) => match c {
             Contacts::List => client.contacts().await?,
@@ -276,16 +280,8 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 };
                 client.save(serde_json::from_str(&body)?).await?
             }
-            Contacts::Get { uuid } => {
-                client
-                    .request("GET", &format!("/v1/contacts/{uuid}"), None, None)
-                    .await?
-            }
-            Contacts::Remove { uuid } => {
-                client
-                    .request("DELETE", &format!("/v1/contacts/{uuid}"), None, None)
-                    .await?
-            }
+            Contacts::Get { uuid } => client.contact(&uuid).await?,
+            Contacts::Remove { uuid } => client.remove_contact(&uuid).await?,
         },
         Command::Photos(p) => match p {
             Photos::Upload { file } => {
@@ -315,11 +311,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 anyhow::ensure!(all || !ids.is_empty(), "Supply message IDs or --all.");
                 client.read(&ids, all).await?
             }
-            Messages::Delete { id } => {
-                client
-                    .request("DELETE", &format!("/v1/messages/{id}"), None, None)
-                    .await?
-            }
+            Messages::Delete { id } => client.delete_message(&id).await?,
             Messages::Send {
                 to,
                 text,
@@ -332,26 +324,22 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 } else {
                     text.ok_or_else(|| anyhow::anyhow!("Use --text or --stdin."))?
                 };
+                // Repeating a failed send reuses its key and confirmation target.
                 let prior = read_value(&pending_path);
-                let retry = key.is_none()
-                    && prior["to"] == to
-                    && prior["body"] == body
-                    && prior["api_url"] == args.api_url;
-                let session_id = if retry {
+                let prior_key = prior["key"].as_str().filter(|_| {
+                    key.is_none()
+                        && prior["to"] == to
+                        && prior["body"] == body
+                        && prior["api_url"] == args.api_url
+                });
+                let session_id = if prior_key.is_some() {
                     prior["session_id"].as_str().map(str::to_owned)
                 } else {
                     session_id
                 };
-                let key = key.unwrap_or_else(|| {
-                    if prior["to"] == to
-                        && prior["body"] == body
-                        && prior["api_url"] == args.api_url
-                    {
-                        prior["key"].as_str().unwrap_or("").to_owned()
-                    } else {
-                        uuid::Uuid::new_v4().to_string()
-                    }
-                });
+                let key = key
+                    .or(prior_key.map(str::to_owned))
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 private_write(
                     &pending_path,
                     &json!({"to":to,"body":body,"key":key,"api_url":args.api_url,"session_id":session_id}),
@@ -388,22 +376,8 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                     .await?
             }
         },
-        Command::Lookup { id } => {
-            let mut url = reqwest_url(&args.api_url)?;
-            url.query_pairs_mut().append_pair("q", &id);
-            client
-                .request(
-                    "GET",
-                    &format!("/v1/lookup?{}", url.query().unwrap()),
-                    None,
-                    None,
-                )
-                .await?
-        }
+        Command::Lookup { id } => client.lookup(&id).await?,
         Command::Login { .. } | Command::Accounts => unreachable!(),
     };
     Ok(v)
-}
-fn reqwest_url(base: &str) -> anyhow::Result<url::Url> {
-    Ok(url::Url::parse(base)?)
 }
