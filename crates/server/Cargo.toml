@@ -14,14 +14,13 @@ reqwest.workspace = true
 silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "b9da1f0935c00afb757b569c8993c42276147c64" }
 axum = { version = "0.8", features = ["multipart"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "json", "migrate", "macros", "tls-rustls-ring-native-roots"] }
-tower-http = { version = "0.7", features = ["fs", "trace", "limit"] }
+tower-http = { version = "0.7", features = ["fs"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
 aes-gcm = "0.10"
-rand = "0.9"
 url = "2"
 anyhow = "1"
 tracing = "0.1"

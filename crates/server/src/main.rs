@@ -81,6 +81,7 @@ impl From<silicon_accounts_client::Error> for Error {
                 "That Carbon or Silicon could not be found.",
             )
         } else {
+            tracing::warn!(error=%e,"Silicon Accounts request failed");
             Self::new(
                 503,
                 "accounts_unavailable",
@@ -90,7 +91,8 @@ impl From<silicon_accounts_client::Error> for Error {
     }
 }
 impl From<reqwest::Error> for Error {
-    fn from(_: reqwest::Error) -> Self {
+    fn from(e: reqwest::Error) -> Self {
+        tracing::warn!(error=%e.without_url(),"Connected service request failed");
         Self::new(
             503,
             "service_unavailable",
@@ -211,7 +213,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
         .fallback_service(
-            ServeDir::new(&web).not_found_service(ServeFile::new(format!("{web}/index.html"))),
+            // Client-side routes such as /inbox are pages, not missing files.
+            ServeDir::new(&web).fallback(ServeFile::new(format!("{web}/index.html"))),
         )
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -226,13 +229,18 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
-    tokio::time::timeout(
+    let ready = tokio::time::timeout(
         std::time::Duration::from_secs(3),
         sqlx::query("SELECT 1").execute(&app.db),
     )
-    .await
-    .map_err(|_| Error::new(503, "database_unavailable", "Database is not ready."))?
-    .map_err(|_| Error::new(503, "database_unavailable", "Database is not ready."))?;
+    .await;
+    if !matches!(ready, Ok(Ok(_))) {
+        return Err(Error::new(
+            503,
+            "database_unavailable",
+            "Database is not ready.",
+        ));
+    }
     Ok(Json(
         json!({"ok":true,"service":"silicon-contacts","version":env!("CARGO_PKG_VERSION")}),
     ))

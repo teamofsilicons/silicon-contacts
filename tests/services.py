@@ -83,6 +83,11 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
    token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':'test-notes'},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']),'scopes':body['scopes']};return self.respond(200,{'token':token})
+  if p=='/test/sign-out':
+   # Accounts ended this account's sessions without Contacts being told.
+   for store in [TOKENS,REFRESH]:
+    for token in [t for t,w in store.items() if w==body['who']]:store.pop(token)
+   return self.respond(200,{'ok':True})
   if p=='/test/revoke-proof':PROOFS.pop(body['token'],None);return self.respond(200,{'ok':True})
   if p=='/v1/oauth/token':
    key=self.headers.get('Idempotency-Key');fingerprint=json.dumps(body,sort_keys=True)

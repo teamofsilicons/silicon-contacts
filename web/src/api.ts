@@ -89,7 +89,7 @@ export async function request<T>(
 export async function every<T>(
   path: string,
 ): Promise<{ items: T[]; unread: number }> {
-  let items: T[] = [];
+  const items: T[] = [];
   let offset = 0,
     unread = 0;
   for (;;) {

@@ -29,7 +29,7 @@ contacts.teamofsilicons.com {
 
 Use the exact public origin for Accounts allowed origins and its `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. Production DNS, HTTPS and the systemd services are provisioned by the deployment described in DEPLOYMENT.md.
 
-The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
+The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. Every response carries a Content-Security-Policy limiting scripts and data to the Contacts origin (remote HTTPS account pictures and inline styles are allowed); extend it in `auth::protect` before adding third-party assets. Abandoned sign-in attempts are deleted after ten minutes. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
 
 ## State and recovery
 

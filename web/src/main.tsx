@@ -115,6 +115,23 @@ function Empty({
     </div>
   );
 }
+/** Runs one request at a time for a page or form, tracking busy and error. */
+function useTask() {
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  async function run(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Please retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, setError, run };
+}
 function App() {
   const qc = useQueryClient(),
     me = useMe(),
@@ -134,9 +151,8 @@ function App() {
       body: string;
       run: () => Promise<void>;
     } | null>(null),
-    [error, setError] = useState(""),
+    { busy, error, setError, run } = useTask(),
     [notice, setNotice] = useState(""),
-    [busy, setBusy] = useState(false),
     [restrict, setRestrict] = useState(false);
   useEffect(() => {
     const fn = () => setPath(location.pathname);
@@ -159,22 +175,15 @@ function App() {
       qc.invalidateQueries({ queryKey: ["settings"] }),
     ]);
   }
-  async function act(fn: () => Promise<unknown>, success?: string) {
-    setBusy(true);
-    setError("");
-    try {
+  const act = (fn: () => Promise<unknown>, success?: string) =>
+    run(async () => {
       await fn();
       await refresh();
       if (success) {
         setNotice(success);
         setTimeout(() => setNotice(""), 4000);
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Please retry.");
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
   if (me.isPending)
     return (
       <div className="loading" role="status">
@@ -494,14 +503,15 @@ function App() {
                   relation={related(threadId)}
                   messages={allMessages.filter((m) => m.peer.uuid === threadId)}
                   onSend={async (to, body, key) => {
-                    await request("/v1/messages", "POST", { to, body }, key);
+                    const sent = await request<{ recipient: string }>(
+                      "/v1/messages",
+                      "POST",
+                      { to, body },
+                      key,
+                    );
                     await refresh();
-                    if (threadId === "new") {
-                      const p = await request<Account>(
-                        `/v1/lookup?q=${encodeURIComponent(to)}`,
-                      );
-                      navigate(`/inbox/${p.uuid}`);
-                    }
+                    if (threadId === "new")
+                      navigate(`/inbox/${sent.recipient}`);
                   }}
                   onRead={async (ids) => {
                     await request("/v1/messages/read", "POST", { ids });
@@ -568,7 +578,7 @@ function App() {
                 <div className="surface">
                   {Array.from(threads.values())
                     .filter((m) =>
-                      `${m.name} ${m.peer.id} ${m.body}`
+                      `${m.name ?? ""} ${m.peer.id} ${m.body}`
                         .toLowerCase()
                         .includes(search.toLowerCase()),
                     )
@@ -939,8 +949,7 @@ function ContactEditor({
       birthday_day: "",
       birthday_year: "",
     }),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    { busy, error, setError, run } = useTask();
   useEffect(() => {
     if (!value) return;
     const contact =
@@ -963,27 +972,19 @@ function ContactEditor({
       birthday_year: String(contact?.birthday_year ?? ""),
     });
   }, [value]);
-  async function lookup(e: FormEvent) {
+  function lookup(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
+    run(async () => {
       const p = await request<Account>(
         `/v1/lookup?q=${encodeURIComponent(id.trim())}`,
       );
       setPeer(p);
       setForm((f) => ({ ...f, name: p.display_name || p.id }));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
-  async function save(e: FormEvent) {
+  function save(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
+    run(async () => {
       const c = await request<Contact>("/v1/contacts", "POST", {
         ...form,
         id: peer!.uuid,
@@ -994,11 +995,7 @@ function ContactEditor({
         birthday_year: form.birthday_year ? Number(form.birthday_year) : null,
       });
       await onSaved(c);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   const field = (
     key:
@@ -1126,12 +1123,10 @@ function ContactEditor({
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 disabled={busy}
-                onChange={async (e) => {
+                onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
-                  setBusy(true);
-                  setError("");
-                  try {
+                  run(async () => {
                     const body = new FormData();
                     body.append("photo", f);
                     const p = await request<{ id: string }>(
@@ -1140,11 +1135,7 @@ function ContactEditor({
                       body,
                     );
                     setForm((old) => ({ ...old, photo_id: p.id }));
-                  } catch (e) {
-                    setError((e as Error).message);
-                  } finally {
-                    setBusy(false);
-                  }
+                  });
                 }}
               />
             </label>
@@ -1203,8 +1194,7 @@ function Thread({
 }) {
   const [to, setTo] = useState(peer?.id ?? ""),
     [body, setBody] = useState(""),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false),
+    { busy, error, setError, run } = useTask(),
     pending = useRef<{ to: string; body: string; key: string } | null>(null),
     observed = useRef(new Set<string>()),
     container = useRef<HTMLDivElement>(null);
@@ -1241,11 +1231,9 @@ function Thread({
       document.removeEventListener("visibilitychange", observeVisible);
     };
   }, [messages.map((m) => `${m.id}:${m.read_at}`).join(",")]);
-  async function send(e: FormEvent) {
+  function send(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
+    run(async () => {
       const recipient = peer?.uuid ?? to;
       const storageKey = `contacts:pending-send:${account.uuid}`;
       let previous = pending.current;
@@ -1272,11 +1260,7 @@ function Thread({
         /* No persisted draft to clear. */
       }
       setBody("");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   return (
     <>
@@ -1393,8 +1377,15 @@ function RestrictionEditor({
   const [id, setId] = useState(""),
     [muted, setMuted] = useState(false),
     [blocked, setBlocked] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    { busy, error, setError, run } = useTask();
+  // Each opening starts blank rather than showing the previous ID or error.
+  useEffect(() => {
+    if (!open) return;
+    setId("");
+    setMuted(false);
+    setBlocked(false);
+    setError("");
+  }, [open]);
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent
@@ -1403,17 +1394,9 @@ function RestrictionEditor({
       >
         <form
           className="form"
-          onSubmit={async (e) => {
+          onSubmit={(e) => {
             e.preventDefault();
-            setBusy(true);
-            setError("");
-            try {
-              await onSave(id, muted, blocked);
-            } catch (e) {
-              setError((e as Error).message);
-            } finally {
-              setBusy(false);
-            }
+            run(() => onSave(id, muted, blocked));
           }}
         >
           <Input

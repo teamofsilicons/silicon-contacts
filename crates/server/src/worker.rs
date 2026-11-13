@@ -1,6 +1,7 @@
 use super::*;
 use chrono::{Datelike, Timelike};
 use silicon_accounts_client::types::{IssueAppVerification, IssueUserVerification};
+use sqlx::{Postgres, Transaction, postgres::PgRow};
 pub async fn run(app: App) {
     let mut catalog = false;
     let mut next_schedule = 0;
@@ -17,6 +18,14 @@ pub async fn run(app: App) {
             }
             if let Err(e) = schedule(&app, chrono::Utc::now()).await {
                 tracing::warn!(code=%e.code,"Reminder scheduling will retry");
+            }
+            // Anyone can start a sign-in; without this, abandoned ones accumulate forever.
+            if let Err(e) = sqlx::query("DELETE FROM oauth_flows WHERE created_at<=$1")
+                .bind(now() - auth::SIGN_IN_SECONDS)
+                .execute(&app.db)
+                .await
+            {
+                tracing::warn!(error=%e,"Expired sign-in cleanup will retry");
             }
             next_schedule = now() + 30;
         }
@@ -66,30 +75,71 @@ async fn register(app: &App) -> Result<()> {
     Ok(())
 }
 async fn enroll(app: &App) -> Result<()> {
-    let rows=sqlx::query("SELECT DISTINCT ON(s.owner) s.hash,s.owner FROM sessions s LEFT JOIN subscriptions t ON t.owner=s.owner WHERE NOT s.revoked AND (t.owner IS NULL OR t.registered_at<$1) ORDER BY s.owner,s.created_at DESC").bind(now()-3600).fetch_all(&app.db).await?;
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON(s.owner) s.hash,s.owner FROM sessions s \
+         LEFT JOIN subscriptions t ON t.owner=s.owner \
+         WHERE NOT s.revoked AND (t.owner IS NULL OR t.registered_at<$1) \
+         ORDER BY s.owner,s.created_at DESC",
+    )
+    .bind(now() - 3600)
+    .fetch_all(&app.db)
+    .await?;
     for r in rows {
         let owner: String = r.get("owner");
         let session_hash: String = r.get("hash");
-        let result=async {
-   let v=auth::tokens(app,&session_hash).await?;let token=string(&v,"access_token")?;
-   let p=app.app().issue_user_verification(&IssueUserVerification {subject_token:token.into(),receiving_app:app.config.ting_app.clone(),scopes:vec!["subscriptions.register".into()],access_ttl_seconds:Some(300)},Some(&format!("contacts-enroll:{owner}:{}",now()/120))).await?;
-   let r=app.http.post(format!("{}/v1/subscriptions",app.config.ting_url)).bearer_auth(p.proof_token.expose()).json(&json!({"app_id":app.config.app_id,"for":owner})).send().await?;
-   if !r.status().is_success(){return Err(Error::new(503,"ting_enrollment_pending","Notification subscription is pending."))}
-   sqlx::query("INSERT INTO subscriptions(owner,registered_at) VALUES($1,$2) ON CONFLICT(owner) DO UPDATE SET registered_at=$2").bind(&owner).bind(now()).execute(&app.db).await?;
-   let info=app.app().userinfo(token).await?;
-   let timezone=info.account.timezone.clone().unwrap_or_else(||"UTC".into());
-   let mut profile=serde_json::to_value(info.account).map_err(|_|internal())?;
-   profile["timezone"]=json!(timezone);
-   auth::identity(app,&profile).await?;Ok::<_,Error>(())
-  }.await;
-        if let Err(e) = result {
+        if let Err(e) = subscribe(app, &owner, &session_hash).await {
             tracing::warn!(code=%e.code,"Ting registration will retry");
         }
     }
     Ok(())
 }
+async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
+    let v = auth::tokens(app, session_hash).await?;
+    let token = string(&v, "access_token")?;
+    let p = app
+        .app()
+        .issue_user_verification(
+            &IssueUserVerification {
+                subject_token: token.into(),
+                receiving_app: app.config.ting_app.clone(),
+                scopes: vec!["subscriptions.register".into()],
+                access_ttl_seconds: Some(300),
+            },
+            Some(&format!("contacts-enroll:{owner}:{}", now() / 120)),
+        )
+        .await?;
+    let r = app
+        .http
+        .post(format!("{}/v1/subscriptions", app.config.ting_url))
+        .bearer_auth(p.proof_token.expose())
+        .json(&json!({"app_id":app.config.app_id,"for":owner}))
+        .send()
+        .await?;
+    if !r.status().is_success() {
+        return Err(Error::new(
+            503,
+            "ting_enrollment_pending",
+            "Notification subscription is pending.",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO subscriptions(owner,registered_at) VALUES($1,$2) \
+         ON CONFLICT(owner) DO UPDATE SET registered_at=$2",
+    )
+    .bind(owner)
+    .bind(now())
+    .execute(&app.db)
+    .await?;
+    auth::sync_identity(app, token).await?;
+    Ok(())
+}
 pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()> {
-    let owners=sqlx::query("SELECT uuid,timezone FROM identities WHERE EXISTS(SELECT 1 FROM sessions WHERE owner=uuid AND NOT revoked)").fetch_all(&app.db).await?;
+    let owners = sqlx::query(
+        "SELECT uuid,timezone FROM identities \
+         WHERE EXISTS(SELECT 1 FROM sessions WHERE owner=uuid AND NOT revoked)",
+    )
+    .fetch_all(&app.db)
+    .await?;
     for owner in owners {
         let id: String = owner.get("uuid");
         let tz = owner
@@ -101,15 +151,47 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
         let mut tx = app.db.begin().await?;
         api::lock(&mut tx, &id).await?;
         if local.hour() >= 20 {
-            let inserted=sqlx::query("INSERT INTO schedule_runs(owner,day,kind) VALUES($1,$2,'digest') ON CONFLICT DO NOTHING").bind(&id).bind(&day).execute(&mut *tx).await?.rows_affected()>0;
-            if inserted {
-                let unread:i64=sqlx::query_scalar("SELECT count(*) FROM messages WHERE recipient=$1 AND read_at IS NULL AND NOT recipient_deleted").bind(&id).fetch_one(&mut *tx).await?;
+            let first_run = sqlx::query(
+                "INSERT INTO schedule_runs(owner,day,kind) VALUES($1,$2,'digest') \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&id)
+            .bind(&day)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                > 0;
+            if first_run {
+                let unread: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM messages \
+                     WHERE recipient=$1 AND read_at IS NULL AND NOT recipient_deleted",
+                )
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
                 if unread > 0 {
-                    api::enqueue(&mut tx,&format!("digest:{id}:{day}"),&id,"inbox.unread",&json!({"unread":unread,"body":format!("You have {unread} unread messages."),"date":day}),at.timestamp()).await?;
+                    let body = format!("You have {unread} unread messages.");
+                    api::enqueue(
+                        &mut tx,
+                        &format!("digest:{id}:{day}"),
+                        &id,
+                        "inbox.unread",
+                        &json!({"unread":unread,"body":body,"date":day}),
+                        at.timestamp(),
+                    )
+                    .await?;
                 }
             }
         }
-        let contacts=sqlx::query("SELECT peer,name,birthday_year FROM contacts WHERE owner=$1 AND birthday_month=$2 AND birthday_day=$3").bind(&id).bind(local.month() as i32).bind(local.day() as i32).fetch_all(&mut *tx).await?;
+        let contacts = sqlx::query(
+            "SELECT peer,name,birthday_year FROM contacts \
+             WHERE owner=$1 AND birthday_month=$2 AND birthday_day=$3",
+        )
+        .bind(&id)
+        .bind(local.month() as i32)
+        .bind(local.day() as i32)
+        .fetch_all(&mut *tx)
+        .await?;
         for c in contacts {
             let peer: String = c.get("peer");
             let name: String = c.get("name");
@@ -137,21 +219,25 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
 async fn deliver(app: &App) -> Result<()> {
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let Some(row)=sqlx::query("SELECT * FROM outbox WHERE status='pending' AND next_at<=$1 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED").bind(now()).fetch_optional(&mut *tx).await? else {break};
+        let Some(row) = sqlx::query(
+            "SELECT * FROM outbox WHERE status='pending' AND next_at<=$1 \
+             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(now())
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            break;
+        };
         let id: i64 = row.get("id");
-        let recipient: String = row.get("recipient");
         let kind: String = row.get("kind");
         let key: String = row.get("event_key");
-        let mut p: Value = row.get("payload");
-        api::lock(&mut tx, &recipient).await?;
-        if kind == "message.sent" {
-            let deleted: bool =
-                sqlx::query_scalar("SELECT sender_deleted FROM messages WHERE id=$1")
-                    .bind(string(&p, "message_id")?)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .unwrap_or(true);
-            if deleted {
+        let result = match freeze(app, &mut tx, &row).await {
+            Ok(Some(payload)) => {
+                tx.commit().await?;
+                post(app, &key, &payload, row.get("created_at")).await
+            }
+            Ok(None) => {
                 sqlx::query("UPDATE outbox SET status='suppressed' WHERE id=$1")
                     .bind(id)
                     .execute(&mut *tx)
@@ -159,104 +245,22 @@ async fn deliver(app: &App) -> Result<()> {
                 tx.commit().await?;
                 continue;
             }
-        }
-        if kind == "message.received" {
-            let sender = string(&p, "sender")?;
-            let suppress = match api::policy(&mut tx, &recipient, sender).await {
-                Ok((_, muted)) => muted,
-                Err(e) if e.status == 403 => true,
-                Err(e) => return Err(e),
-            };
-            let deleted: bool =
-                sqlx::query_scalar("SELECT recipient_deleted FROM messages WHERE id=$1")
-                    .bind(string(&p, "message_id")?)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .unwrap_or(true);
-            if suppress || deleted {
-                sqlx::query("UPDATE outbox SET status='suppressed' WHERE id=$1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                continue;
+            // A row that cannot be prepared backs off like a failed send. Returning
+            // here instead would retry it first forever and block the whole queue.
+            Err(e) => {
+                tx.rollback().await?;
+                Err(e)
             }
-            if p["notification"].is_null() {
-                let name: Option<String> =
-                    sqlx::query_scalar("SELECT name FROM contacts WHERE owner=$1 AND peer=$2")
-                        .bind(&recipient)
-                        .bind(sender)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                let public_id: String =
-                    sqlx::query_scalar("SELECT public_id FROM identities WHERE uuid=$1")
-                        .bind(sender)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                p["sender_label"] = json!(name.unwrap_or_else(|| format!("{public_id} (unsaved)")));
-            }
-        }
-        if ting::prepare(app, &kind, &recipient, &key, &mut p)? {
-            sqlx::query("UPDATE outbox SET payload=$2 WHERE id=$1")
-                .bind(id)
-                .bind(&p)
-                .execute(&mut *tx)
-                .await?;
-        }
-        // Persist the exact notification before sending, so retries keep Ting's idempotency contract.
-        sqlx::query("UPDATE outbox SET next_at=$2 WHERE id=$1")
-            .bind(id)
-            .bind(now() + 30)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        let result = async {
-            if let Some(original) = p.get("legacy_notification") {
-                if ting::legacy_accepted(app, original).await? {
-                    return Ok(());
-                }
-                // The original might have been accepted but no longer appear in
-                // history. Never risk replay after its deduplication window.
-                if row.get::<i64, _>("created_at") <= now() - 14 * 24 * 60 * 60 + 60 {
-                    return Err(Error::new(
-                        503,
-                        "ting_legacy_review_required",
-                        "The original Ting receipt may have expired; review before resending.",
-                    ));
-                }
-            }
-            let proof = proof(app, "tings.send", &key).await?;
-            let r = app
-                .http
-                .post(format!("{}/v1/tings", app.config.ting_url))
-                .bearer_auth(proof)
-                .json(&p["notification"])
-                .send()
-                .await?;
-            if !r.status().is_success() {
-                let status = r.status().as_u16();
-                let body: Value = r.json().await.unwrap_or_default();
-                let code = body["error"]["code"]
-                    .as_str()
-                    .or_else(|| body["code"].as_str())
-                    .filter(|code| {
-                        code.len() <= 80
-                            && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    })
-                    .map(|code| format!("ting_{code}"))
-                    .unwrap_or_else(|| "ting_pending".into());
-                return Err(Error::new(
-                    503,
-                    &code,
-                    format!("Ting returned HTTP {}. Delivery will retry.", status),
-                ));
-            }
-            Ok::<_, Error>(())
-        }
-        .await;
+        };
         match result {
             Ok(()) => {
-                sqlx::query("UPDATE outbox SET status='sent',attempts=attempts+1,last_error=NULL WHERE id=$1").bind(id).execute(&app.db).await?;
+                sqlx::query(
+                    "UPDATE outbox SET status='sent',attempts=attempts+1,last_error=NULL \
+                     WHERE id=$1",
+                )
+                .bind(id)
+                .execute(&app.db)
+                .await?;
             }
             Err(e) => {
                 let status = if kind == "message.sent" && e.code == "ting_session_gone" {
@@ -264,11 +268,133 @@ async fn deliver(app: &App) -> Result<()> {
                 } else {
                     "pending"
                 };
-                sqlx::query("UPDATE outbox SET attempts=attempts+1,next_at=$2+LEAST(300,(1::bigint << LEAST(attempts,8))),last_error=$3,status=$4 WHERE id=$1").bind(id).bind(now()).bind(e.code).bind(status).execute(&app.db).await?;
+                sqlx::query(
+                    "UPDATE outbox SET attempts=attempts+1,\
+                     next_at=$2+LEAST(300,(1::bigint << LEAST(attempts,8))),\
+                     last_error=$3,status=$4 WHERE id=$1",
+                )
+                .bind(id)
+                .bind(now())
+                .bind(e.code)
+                .bind(status)
+                .execute(&app.db)
+                .await?;
             }
         }
     }
     Ok(())
+}
+/// Applies the recipient's current choices to a queued event and freezes the exact
+/// notification to send. `None` means the event is no longer wanted.
+async fn freeze(
+    app: &App,
+    tx: &mut Transaction<'_, Postgres>,
+    row: &PgRow,
+) -> Result<Option<Value>> {
+    let id: i64 = row.get("id");
+    let recipient: String = row.get("recipient");
+    let kind: String = row.get("kind");
+    let key: String = row.get("event_key");
+    let mut p: Value = row.get("payload");
+    api::lock(tx, &recipient).await?;
+    if kind == "message.sent" {
+        let deleted: bool = sqlx::query_scalar("SELECT sender_deleted FROM messages WHERE id=$1")
+            .bind(string(&p, "message_id")?)
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or(true);
+        if deleted {
+            return Ok(None);
+        }
+    }
+    if kind == "message.received" {
+        let sender = string(&p, "sender")?;
+        let suppress = match api::policy(tx, &recipient, sender).await {
+            Ok((_, muted)) => muted,
+            Err(e) if e.status == 403 => true,
+            Err(e) => return Err(e),
+        };
+        let deleted: bool =
+            sqlx::query_scalar("SELECT recipient_deleted FROM messages WHERE id=$1")
+                .bind(string(&p, "message_id")?)
+                .fetch_optional(&mut **tx)
+                .await?
+                .unwrap_or(true);
+        if suppress || deleted {
+            return Ok(None);
+        }
+        if p["notification"].is_null() {
+            let name: Option<String> =
+                sqlx::query_scalar("SELECT name FROM contacts WHERE owner=$1 AND peer=$2")
+                    .bind(&recipient)
+                    .bind(sender)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let public_id: String =
+                sqlx::query_scalar("SELECT public_id FROM identities WHERE uuid=$1")
+                    .bind(sender)
+                    .fetch_one(&mut **tx)
+                    .await?;
+            p["sender_label"] = json!(name.unwrap_or_else(|| format!("{public_id} (unsaved)")));
+        }
+    }
+    if ting::prepare(app, &kind, &recipient, &key, &mut p)? {
+        sqlx::query("UPDATE outbox SET payload=$2 WHERE id=$1")
+            .bind(id)
+            .bind(&p)
+            .execute(&mut **tx)
+            .await?;
+    }
+    // Persist the exact notification before sending, so retries keep Ting's idempotency contract.
+    sqlx::query("UPDATE outbox SET next_at=$2 WHERE id=$1")
+        .bind(id)
+        .bind(now() + 30)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Some(p))
+}
+/// Hands one frozen notification to Ting.
+async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
+    if let Some(original) = p.get("legacy_notification") {
+        if ting::legacy_accepted(app, original).await? {
+            return Ok(());
+        }
+        // The original might have been accepted but no longer appear in
+        // history. Never risk replay after its deduplication window.
+        if created_at <= now() - 14 * 24 * 60 * 60 + 60 {
+            return Err(Error::new(
+                503,
+                "ting_legacy_review_required",
+                "The original Ting receipt may have expired; review before resending.",
+            ));
+        }
+    }
+    let proof = proof(app, "tings.send", key).await?;
+    let r = app
+        .http
+        .post(format!("{}/v1/tings", app.config.ting_url))
+        .bearer_auth(proof)
+        .json(&p["notification"])
+        .send()
+        .await?;
+    if r.status().is_success() {
+        return Ok(());
+    }
+    let status = r.status().as_u16();
+    let body: Value = r.json().await.unwrap_or_default();
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["code"].as_str())
+        .filter(|code| {
+            code.len() <= 80 && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+        .map(|code| format!("ting_{code}"))
+        .unwrap_or_else(|| "ting_pending".into());
+    Err(Error::new(
+        503,
+        &code,
+        format!("Ting returned HTTP {status}. Delivery will retry."),
+    ))
 }
 
 #[cfg(test)]
