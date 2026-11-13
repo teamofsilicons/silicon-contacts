@@ -1,6 +1,6 @@
 # Production deployment — 2026-11-06
 
-Historical deployment record. The current release is [Contacts 0.1.1, deployed 2026-11-10](DEPLOYMENT_0.1.1.md).
+Historical deployment record. The current release is [Contacts 0.1.2, deployed 2026-11-13](DEPLOYMENT_0.1.2.md); the one before it is [Contacts 0.1.1](DEPLOYMENT_0.1.1.md).
 
 Public service: https://contacts.teamofsilicons.com. Silicon Apps registration `silicon-contacts` is published with production CLI version `0.1.0`.
 
