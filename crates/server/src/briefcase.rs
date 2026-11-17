@@ -29,8 +29,8 @@ pub(crate) async fn share_check(
                 "Use a Briefcase App verification proof.",
             )
         })?;
-    let recipient = canonical_uuid(&pair.recipient)?;
-    let sender = canonical_uuid(&pair.sender)?;
+    let recipient = account_uuid(&pair.recipient)?;
+    let sender = account_uuid(&pair.sender)?;
     let verification = app.app().verify_proof(token).await?;
     let valid = verification.valid().is_some_and(|p| {
         p.kind == ProofKind::AppVerification
@@ -57,14 +57,19 @@ pub(crate) async fn share_check(
     Ok(Json(json!({ "saved": saved })))
 }
 
-fn canonical_uuid(value: &str) -> Result<String> {
-    uuid::Uuid::parse_str(value)
-        .map(|uuid| uuid.to_string())
-        .map_err(|_| {
-            Error::new(
-                422,
-                "invalid_account",
-                "Use permanent Accounts UUIDs for the recipient and sender.",
-            )
-        })
+// Briefcase can still resolve case-sensitive account keys from before the UUID migration.
+fn account_uuid(value: &str) -> Result<&str> {
+    let legacy =
+        (3..=32).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric());
+    let standard = value.len() == 36
+        && uuid::Uuid::parse_str(value).is_ok_and(|uuid| uuid.hyphenated().to_string() == value);
+    if legacy || standard {
+        Ok(value)
+    } else {
+        Err(Error::new(
+            422,
+            "invalid_account",
+            "Use permanent Accounts identifiers for the recipient and sender.",
+        ))
+    }
 }

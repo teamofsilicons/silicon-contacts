@@ -68,6 +68,11 @@ def main():
  for changes in [{'issuing_app':'other-app'},{'receiving_app':'other-app'},{'scopes':['contacts.read']},{'kind':'user_verification','who':'alice'}]:
   check(share_check(share_check_proof(ALICE,BOB,**changes),ALICE,BOB)[0]==403,'share check rejects mismatched proof '+str(changes))
  check(share_check(None,ALICE,BOB)[0]==401,'share check requires server proof')
+ db("INSERT INTO identities(uuid,public_id,profile,updated_at) VALUES ('Peer7Z','si:legacy','{}',0)")
+ db("INSERT INTO contacts(owner,peer,name,created_at,updated_at) VALUES ('"+EVE+"','Peer7Z','Legacy contact',0,0)")
+ check(share_check(share_check_proof(EVE,'Peer7Z'),EVE,'Peer7Z')==(200,{'saved':True}),'a saved legacy account retains its exact identity')
+ check(share_check(share_check_proof(EVE,'peer7z'),EVE,'peer7z')==(200,{'saved':False}),'legacy account identifiers are case-sensitive')
+ check(share_check(share_check_proof(EVE,'si:legacy'),EVE,'si:legacy')[0]==422,'share checks require permanent identifiers')
  photo_url='https://accounts.example.test/v1/photos/bob'
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'pfp_url':photo_url}},base=FIXTURE)
  looked_up=ok('/v1/lookup?q=si:bob',a)
