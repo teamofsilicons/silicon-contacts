@@ -228,6 +228,19 @@ fn expiry(v: &Value) -> i64 {
         .unwrap_or(now() + v["expires_in"].as_i64().unwrap_or(0))
 }
 pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
+    if h.get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Developer "))
+    {
+        if !matches!(scope, "contacts.read" | "contacts.write") {
+            return Err(Error::new(
+                403,
+                "insufficient_scope",
+                "The developer connection only permits contact lookup and editing.",
+            ));
+        }
+        return crate::developer::actor(app, h, true).await;
+    }
     if let Some(proof) = h
         .get("authorization")
         .and_then(|h| h.to_str().ok())

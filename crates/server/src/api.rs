@@ -321,6 +321,7 @@ async fn remove_contact(
     Ok(Json(json!({"deleted":true})))
 }
 async fn relationships(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    developer::deny_relationships(&h)?;
     let a = auth::actor(&app, &h, "contacts.read").await?;
     let rows = sqlx::query(
         "SELECT r.*,i.profile,c.name FROM relationships r JOIN identities i ON i.uuid=r.peer \
@@ -356,6 +357,7 @@ async fn relationship(
     Path(id): Path<String>,
     Json(v): Json<Relationship>,
 ) -> Result<Json<Value>> {
+    developer::deny_relationships(&h)?;
     let a = auth::actor(&app, &h, "contacts.write").await?;
     let p = auth::resolve(&app, &id).await?;
     let peer = string(&p, "uuid")?;

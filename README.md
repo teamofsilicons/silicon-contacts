@@ -79,3 +79,7 @@ Never put an SLT in process arguments. Sessions are kept in a private `.contacts
 With `--session-id`, the separate `messageSent` Ting reports that Contacts accepted your message. It targets only your specified active receiver; it does not mean the recipient received/read the message. Reconnect and recover with the original request/key if a confirmation was missed. See [Ting sessions](docs/TING_SESSIONS.md).
 
 See [API.md](docs/API.md), [TESTING.md](docs/TESTING.md), [OPERATIONS.md](docs/OPERATIONS.md), and the [acceptance record](docs/ACCEPTANCE.md).
+
+## Developer portal address book
+
+`GET/POST/DELETE /v1/integrations/developer/connection` reads, enables or revokes an explicit per-account address-book connection. The server-only header is `Authorization: Developer <Accounts access token for developer>`; live userinfo must match both the immutable UUID and developer audience. Connected calls may use existing `/v1/contacts` CRUD and photos; messages, relationship controls and settings are denied. Contacts remain in the same canonical tables and keep custom names, photos and trust 1–255. Disconnecting preserves saved contacts. `GET /v1/integrations/developer/lookup?q=c:id` (or `si:id`/UUID) previews public profiles without enabling address-book access. Third-party integrations continue using the existing Contacts proof/token contract.
