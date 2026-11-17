@@ -5,6 +5,8 @@ permissions:
   contents: read
 jobs:
   cli:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -27,10 +29,24 @@ jobs:
           python-version: '3.13'
       - run: python scripts/package-cli.py --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
+        id: cli-artifact
+        continue-on-error: true
         with:
           name: cli-${{ matrix.target }}
           path: dist/*
+      - name: Retain the CLI package if artifact storage is full
+        if: steps.cli-artifact.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          gh release create "candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$TARGET" \
+            --draft --target "$GITHUB_SHA" --title "Contacts CLI candidate $TARGET" \
+            --notes "Validated native package for this build." dist/*
   production:
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -68,8 +84,19 @@ jobs:
           file target/aarch64-unknown-linux-gnu/release/contacts-api
           ldd target/aarch64-unknown-linux-gnu/release/contacts-api
       - uses: actions/upload-artifact@v4
+        id: service-artifact
+        continue-on-error: true
         with:
           name: contacts-production-${{ github.sha }}
           path: |
             artifacts/production/*.tar.gz
             artifacts/production/release.json
+      - name: Retain the service bundle if artifact storage is full
+        if: steps.service-artifact.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-production" \
+            --draft --target "$GITHUB_SHA" --title "Contacts service candidate $GITHUB_SHA" \
+            --notes "ARM64 service bundle and checksum for this build." \
+            "artifacts/production/$GITHUB_SHA.tar.gz" artifacts/production/release.json
