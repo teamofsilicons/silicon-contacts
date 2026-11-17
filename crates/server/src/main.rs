@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod briefcase;
+mod developer;
 mod ting;
 mod worker;
 use aes_gcm::{
@@ -196,6 +197,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .merge(auth::routes())
         .merge(api::routes())
+        .merge(developer::routes())
         .route(
             "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
