@@ -27,6 +27,12 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 
 `/health` is unauthenticated database readiness. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
 
+## Briefcase incoming shares
+
+`POST /v1/integrations/briefcase/share-check` checks one proposed direct share when a Briefcase recipient has chosen to restrict senders. Briefcase is responsible for checking that preference and the acting sender before calling. It submits `{"recipient":"<account UUID>","sender":"<account UUID>"}` and receives only `{"saved":true}` or `{"saved":false}` from the recipient’s current address book. The recipient can be signed out. This check is independent of the connection for editing or browsing contacts in Briefcase.
+
+Contacts verifies a Silicon Accounts App verification proof issued by `briefcase` for `silicon-contacts` on each call. The required scopes are `briefcase.share.check`, `recipient:<UUID>` and `sender:<UUID>` for the exact pair. The proof grants no other Contacts operations.
+
 ## Contacts
 
 Lists accept `limit` (1–200, default 100), `offset` (default 0), and `q` for case-insensitive name/current-ID matching. Responses contain `items`, `total`, `offset`, `limit`.

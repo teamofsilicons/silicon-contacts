@@ -33,6 +33,13 @@ def eventually(predicate,label,seconds=45):
  check(False,label)
 
 def db(sql):return subprocess.check_output([os.environ.get('CONTACTS_PSQL',shutil.which('psql') or '/opt/homebrew/opt/postgresql@16/bin/psql'),os.environ.get('CONTACTS_TEST_DATABASE_URL','postgres://contacts@127.0.0.1:5468/contacts'),'-Atc',sql],text=True).strip()
+def share_check_proof(recipient, sender, **overrides):
+ body={'issuing_app':'briefcase','kind':'app_verification','scopes':['briefcase.share.check','recipient:'+recipient,'sender:'+sender],**overrides}
+ return ok('/test/proof',method='POST',body=body,base=FIXTURE)['token']
+
+def share_check(token, recipient, sender):
+ return call('/v1/integrations/briefcase/share-check',token,'POST',{'recipient':recipient,'sender':sender},proof=True)
+
 def main():
  ok('/test/reset',method='POST',body={},base=FIXTURE)
  db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
@@ -53,6 +60,19 @@ def main():
  saved=ok('/v1/contacts',a,'POST',contact)
  check(saved['trust']==255 and saved['birthday_year'] is None,'full custom trust and yearless leap-day birthday persist')
  check(ok('/v1/contacts',b)['items']==[],'contact save is private and one-way')
+ check_proof=share_check_proof(ALICE,BOB)
+ check(share_check(check_proof,ALICE,BOB)==(200,{'saved':True}),'Briefcase receives only the saved-sender decision')
+ check(share_check(share_check_proof(BOB,ALICE),BOB,ALICE)==(200,{'saved':False}),'only the recipient address book counts')
+ check(share_check(check_proof,BOB,ALICE)[0]==403,'a proof cannot be reused for a different pair')
+ check(call('/v1/contacts',check_proof,proof=True)[0]==403,'share check cannot read the address book')
+ for changes in [{'issuing_app':'other-app'},{'receiving_app':'other-app'},{'scopes':['contacts.read']},{'kind':'user_verification','who':'alice'}]:
+  check(share_check(share_check_proof(ALICE,BOB,**changes),ALICE,BOB)[0]==403,'share check rejects mismatched proof '+str(changes))
+ check(share_check(None,ALICE,BOB)[0]==401,'share check requires server proof')
+ db("INSERT INTO identities(uuid,public_id,profile,updated_at) VALUES ('Peer7Z','si:legacy','{}',0)")
+ db("INSERT INTO contacts(owner,peer,name,created_at,updated_at) VALUES ('"+EVE+"','Peer7Z','Legacy contact',0,0)")
+ check(share_check(share_check_proof(EVE,'Peer7Z'),EVE,'Peer7Z')==(200,{'saved':True}),'a saved legacy account retains its exact identity')
+ check(share_check(share_check_proof(EVE,'peer7z'),EVE,'peer7z')==(200,{'saved':False}),'legacy account identifiers are case-sensitive')
+ check(share_check(share_check_proof(EVE,'si:legacy'),EVE,'si:legacy')[0]==422,'share checks require permanent identifiers')
  photo_url='https://accounts.example.test/v1/photos/bob'
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'pfp_url':photo_url}},base=FIXTURE)
  looked_up=ok('/v1/lookup?q=si:bob',a)
@@ -128,6 +148,7 @@ def main():
  check(send(b,'c:alice','Refused')[0]==403,'specific saved block rejects sends')
  check(any(x['blocked'] for x in ok('/v1/messages',a)['items']),'blocked status is shown on retained history')
  before=ok('/v1/messages',a)['total'];ok('/v1/contacts/'+BOB,a,'DELETE')
+ check(share_check(check_proof,ALICE,BOB)==(200,{'saved':False}),'removing a contact affects the next share check')
  check(ok('/v1/messages',a)['total']==before,'removing a contact retains message history')
  check(send(b,'c:alice','Still refused')[0]==403,'removing a contact preserves its block')
  ok('/v1/relationships/'+BOB,a,'PUT',{'blocked':False,'muted':False})

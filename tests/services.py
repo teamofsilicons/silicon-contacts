@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/profile':ACCOUNTS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
-   token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':'test-notes'},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']),'scopes':body['scopes']};return self.respond(200,{'token':token})
+   token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':body.get('issuing_app','test-notes')},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']) if body.get('kind') != 'app_verification' else None,'scopes':body['scopes']};return self.respond(200,{'token':token})
   if p=='/test/sign-out':
    # Accounts ended this account's sessions without Contacts being told.
    for store in [TOKENS,REFRESH]:
