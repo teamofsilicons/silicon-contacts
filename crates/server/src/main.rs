@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod developer;
 mod ting;
 mod worker;
 use aes_gcm::{
@@ -195,6 +196,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .merge(auth::routes())
         .merge(api::routes())
+        .merge(developer::routes())
         .route(
             "/v1/{*path}",
             axum::routing::any(|| async {
