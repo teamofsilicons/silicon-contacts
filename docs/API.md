@@ -83,6 +83,8 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 
 Contacts verifies a Silicon Accounts App verification proof issued by `briefcase` for `silicon-contacts` on each call. The required scopes are `briefcase.share.check`, `recipient:<UUID>` and `sender:<UUID>` for the exact pair. The proof grants no other Contacts operations.
 
+DM checks incoming chat requests with `POST /v1/integrations/dm/contact-check`. Only DM may call it, using an Accounts App verification proof for Silicon Contacts with the scopes `dm.contact.check`, `recipient:<UUID>` and `sender:<UUID>`. The JSON body names that same recipient and sender. The response contains one boolean, `saved`.
+
 ## Contacts
 
 List contacts with `limit` (clamped to 1–200, default 100), `offset` (nonnegative, default 0), and optional `q` for case-insensitive saved-name/current-ID matching. Combine `kind=carbon|silicon` and an exact `trust` filter (`trust=2` for Trusted). Results are sorted by saved name then UUID. Advance `offset` by the number of returned `items` until you reach the filtered `total` or an empty page. Concurrent edits can move items between pages.
