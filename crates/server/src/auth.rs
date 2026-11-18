@@ -17,24 +17,47 @@ pub fn routes() -> Router<App> {
         .route("/auth/callback", get(callback))
         .route("/v1/auth/slt", post(slt))
         .route("/v1/auth/logout", post(logout))
-        .route("/v1/me", get(me))
 }
-pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
-    if !matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS") {
-        if let Some(origin) = req.headers().get("origin") {
-            if origin.to_str().ok() != Some(app.config.public_url.as_str()) {
-                return Error::new(403, "invalid_origin", "This origin cannot change Contacts.")
-                    .into_response();
-            }
-        } else if cookie(req.headers(), "sc_session").is_some() {
-            return Error::new(
+fn foreign_origin(app: &App, headers: &HeaderMap) -> bool {
+    headers
+        .get("origin")
+        .is_some_and(|origin| origin != app.config.public_url.as_str())
+}
+fn invalid_origin() -> Error {
+    Error::new(
+        403,
+        "invalid_origin",
+        "Use a Contacts app access token without cookies from this origin.",
+    )
+}
+pub async fn check_origin(
+    State((app, interface_routes)): State<(App, bool)>,
+    req: Request,
+    next: Next,
+) -> Result<Response> {
+    let headers = req.headers();
+    let write = !matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+    if foreign_origin(&app, headers) && (write || interface_routes) {
+        if !interface_routes {
+            return Err(Error::new(
                 403,
-                "origin_required",
-                "Browser changes require the same origin.",
-            )
-            .into_response();
+                "invalid_origin",
+                "This origin cannot change Contacts.",
+            ));
         }
+        if bearer(headers).is_none() || headers.contains_key("cookie") {
+            return Err(invalid_origin());
+        }
+    } else if write && !headers.contains_key("origin") && cookie(headers, "sc_session").is_some() {
+        return Err(Error::new(
+            403,
+            "origin_required",
+            "Browser changes require the same origin.",
+        ));
     }
+    Ok(next.run(req).await)
+}
+pub async fn security_headers(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
     for (name, value) in [
         ("x-content-type-options", "nosniff"),
@@ -66,13 +89,20 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
             (k == name).then(|| v.to_owned())
         })
 }
-pub fn session_token(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::to_owned)
-        .or_else(|| cookie(headers, "sc_session"))
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers
+        .get("authorization")?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty()).then_some(token)
+}
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    if headers.contains_key("authorization") {
+        bearer(headers).map(str::to_owned)
+    } else {
+        cookie(headers, "sc_session")
+    }
 }
 fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
     format!(
@@ -123,9 +153,20 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
         .await?;
     Ok(())
 }
-/// Stores the signed-in account's current Accounts profile and returns it.
+/// Bind live access and userinfo to the same permanent owner before writing any profile data.
 pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
+    let live = app.app().introspect(access_token).await?;
+    if !live.active
+        || live.token_type.as_deref() != Some("access_token")
+        || live.client_id.as_deref() != Some(&app.config.app_id)
+        || live.sub.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(invalid_access());
+    }
     let info = app.app().userinfo(access_token).await?;
+    if live.sub.as_deref() != Some(info.account.uuid.as_str()) {
+        return Err(invalid_access());
+    }
     let timezone = info
         .account
         .timezone
@@ -136,12 +177,20 @@ pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
     identity(app, &profile).await?;
     Ok(profile)
 }
+fn invalid_access() -> Error {
+    Error::new(
+        401,
+        "session_expired",
+        "An active Accounts access token issued for Contacts is required.",
+    )
+}
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
     let id = id.trim();
     let mut p = if id.starts_with("c:") || id.starts_with("si:") {
         app.app().lookup_by_id(id).await?
     } else {
-        if uuid::Uuid::parse_str(id).is_err() {
+        let legacy = (3..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        if uuid::Uuid::parse_str(id).is_err() && !legacy {
             return Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."));
         }
         app.app().lookup(id).await?
@@ -276,15 +325,23 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
     }
     let token = session_token(h)
         .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
-    let value = tokens(app, &hash(&token)).await?;
-    let access = string(&value, "access_token")?;
-    if !app.app().introspect(access).await?.active {
-        return Err(Error::new(
-            401,
-            "session_expired",
-            "Your Accounts session has ended. Sign in again.",
-        ));
+    let session_hash = hash(&token);
+    if bearer(h).is_some() {
+        let local: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE hash=$1)")
+            .bind(&session_hash)
+            .fetch_one(&app.db)
+            .await?;
+        if !local {
+            return access_actor(app, &token).await;
+        }
+        if foreign_origin(app, h) {
+            return Err(invalid_origin());
+        }
     }
+    let value = tokens(app, &session_hash).await?;
+    access_actor(app, string(&value, "access_token")?).await
+}
+async fn access_actor(app: &App, access: &str) -> Result<Actor> {
     let profile = sync_identity(app, access).await?;
     Ok(Actor {
         uuid: string(&profile, "uuid")?.into(),
@@ -439,11 +496,17 @@ async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Val
         json!({"session_token":token,"account":value["account"]}),
     ))
 }
-async fn me(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let a = actor(&app, &h, "contacts.read").await?;
     Ok(Json(
         json!({"account":a.profile,"app_id":app.config.app_id}),
     ))
+}
+pub async fn subscribe(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let access = bearer(&h).ok_or_else(invalid_access)?;
+    let owner = access_actor(&app, access).await?;
+    worker::register_subscription(&app, &owner.uuid, access, true).await?;
+    Ok(Json(json!({"subscribed":true})))
 }
 async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     let token = session_token(&h)

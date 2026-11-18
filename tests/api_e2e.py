@@ -220,7 +220,209 @@ def main():
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+outsider+"'")
  check(call('/v1/auth/logout',o,'POST',{})[0]==200 and db("SELECT revoked FROM sessions WHERE owner='"+outsider+"'")=='t','sign-out ends the local session even after Accounts has ended its own')
  eventually(lambda:db("SELECT count(*) FROM oauth_flows WHERE state_hash='abandoned'")=='0','abandoned sign-in attempts are purged')
+ interface_access(a,b)
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def interface_access(alice_session, bob_session):
+    origin = "https://interface.example"
+
+    def grant(who="interface", **claims):
+        return ok(
+            "/test/app-access",
+            method="POST",
+            body={"who": who, "introspection": claims},
+            base=FIXTURE,
+        )
+
+    pair = grant()
+    token = pair["access_token"]
+
+    def resource(path, method="GET", body=None, key=None):
+        return ok(path, token, method, body, key=key, origin=origin)
+
+    def raw(path, method, headers, data=None):
+        req = urllib.request.Request(
+            BASE + path, method=method, data=data, headers={"Origin": origin, **headers}
+        )
+        try:
+            return urllib.request.urlopen(req, timeout=20)
+        except urllib.error.HTTPError as err:
+            return err
+
+    auth = {"Authorization": "Bearer " + token}
+    for path, source in [
+        ("/docs/api.md", "docs/API.md"),
+        ("/docs/openapi.yaml", "web/public/docs/openapi.yaml"),
+    ]:
+        with raw(path, "GET", {}) as response, open(source, "rb") as expected:
+            check(
+                response.headers.get("Access-Control-Allow-Origin") == "*"
+                and response.read() == expected.read(),
+                "interface can retrieve the published " + path,
+            )
+    requested = {
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type,idempotency-key",
+    }
+    with raw("/v1/messages", "OPTIONS", requested) as r:
+        check(
+            r.status < 300
+            and r.headers["Access-Control-Allow-Origin"] == "*"
+            and not r.headers.get("Access-Control-Allow-Credentials")
+            and "POST" in r.headers["Access-Control-Allow-Methods"]
+            and "idempotency-key" in r.headers["Access-Control-Allow-Headers"].lower(),
+            "browser preflight allows explicit bearer message sends without cookies",
+        )
+    for path in [
+        "/v1/auth/slt",
+        "/v1/auth/logout",
+        "/v1/integrations/developer/connection",
+        "/v1/integrations/briefcase/share-check",
+    ]:
+        with raw(path, "OPTIONS", requested) as r:
+            check(
+                not r.headers.get("Access-Control-Allow-Origin"),
+                "private integration and sign-in routes stay same-origin " + path,
+            )
+    for headers in [
+        {"Cookie": "sc_session=" + alice_session},
+        {**auth, "Cookie": "sc_session=" + alice_session},
+        {"Authorization": "Bearer " + alice_session},
+    ]:
+        with raw("/v1/contacts", "GET", headers) as r:
+            check(r.status == 403, "cross-origin reads refuse cookies and local session authority")
+    with raw("/v1/auth/logout", "POST", auth) as r:
+        check(r.status == 403, "an interface cannot sign out a local Contacts session")
+    for bad in [
+        pair["refresh_token"],
+        grant(client_id="other-app")["access_token"],
+        grant(exp=1)["access_token"],
+        grant(token_type=None)["access_token"],
+        grant(sub=ALICE)["access_token"],
+        "unknown",
+    ]:
+        with raw("/v1/me", "GET", {"Authorization": "Bearer " + bad}) as r:
+            check(
+                r.status == 401 and r.headers["Access-Control-Allow-Origin"] == "*",
+                "invalid app authority returns a readable 401",
+            )
+    check(
+        call("/v1/contacts", grant(outage=True)["access_token"], origin=origin)[0] == 503,
+        "Accounts outage fails closed",
+    )
+    check(
+        resource("/v1/me")["account"]["uuid"] == "Reader7Z",
+        "an app token opens the represented account without native sign-in",
+    )
+    check(
+        resource("/v1/lookup?q=Reader7Z")["id"] == "si:reader",
+        "lookup supports permanent legacy identifiers",
+    )
+    check(
+        resource("/v1/notifications/subscription", "POST") == {"subscribed": True}
+        and resource("/v1/notifications/subscription", "POST")["subscribed"],
+        "interface-only notification enrollment can be retried",
+    )
+    check(
+        db("SELECT count(*) FROM sessions WHERE owner='Reader7Z'") == "0"
+        and db("SELECT interface_enabled FROM subscriptions WHERE owner='Reader7Z'") == "t",
+        "interface enrollment works without storing a Contacts session",
+    )
+    with open("tests/avatar.png", "rb") as f:
+        image = f.read()
+    multipart = (
+        b'--avatar\r\nContent-Disposition: form-data; name="file"; filename="face.png"\r\nContent-Type: image/png\r\n\r\n'
+        + image
+        + b"\r\n--avatar--\r\n"
+    )
+    with raw(
+        "/v1/photos",
+        "POST",
+        {**auth, "Content-Type": "multipart/form-data; boundary=avatar"},
+        multipart,
+    ) as r:
+        photo = json.load(r)
+    with raw(photo["url"], "GET", auth) as r:
+        check(
+            r.headers["Content-Type"] == "image/png" and r.read(8) == b"\x89PNG\r\n\x1a\n",
+            "interface uploads and reads its private photo",
+        )
+    check(
+        call(photo["url"], grant("alice")["access_token"], origin=origin)[0] == 404,
+        "another app token cannot read the photo",
+    )
+    snapshot = {
+        "id": BOB,
+        "name": "My lab partner",
+        "note": "Only mine",
+        "trust": 2,
+        "photo_id": photo["id"],
+        "birthday_month": 2,
+        "birthday_day": 29,
+    }
+    check(
+        resource("/v1/contacts", "POST", snapshot)["uuid"] == BOB,
+        "interface creates a saved contact",
+    )
+    check(
+        resource("/v1/contacts?kind=silicon&trust=2&q=lab&limit=1")["total"] == 1
+        and resource("/v1/contacts?kind=carbon")["total"] == 0
+        and resource("/v1/contacts?trust=3")["total"] == 0,
+        "filtered contact page and count agree",
+    )
+    check(
+        resource("/v1/contacts/" + BOB)["note"] == "Only mine"
+        and resource("/v1/contacts/" + BOB, "PUT", {**snapshot, "name": "New name"})["name"]
+        == "New name",
+        "interface gets and edits the complete contact",
+    )
+    alice = grant("alice")["access_token"]
+    check(
+        ok("/v1/contacts/" + BOB, alice, origin=origin) == ok("/v1/contacts/" + BOB, alice_session),
+        "interface and native app read the same owner-scoped address book",
+    )
+    resource("/v1/relationships/" + BOB, "PUT", {"muted": True})
+    check(
+        resource("/v1/relationships")["items"][0]["muted"],
+        "interface lists its independent relationship rules",
+    )
+    resource("/v1/settings", "PATCH", {"block_unknown": True})
+    check(resource("/v1/settings")["block_unknown"], "interface edits its own messaging policy")
+    message = {"to": BOB, "body": "Hello from an interface"}
+    key = str(uuid.uuid4())
+    receipt = resource("/v1/messages", "POST", message, key)
+    check(
+        resource("/v1/messages", "POST", message, key) == receipt,
+        "interface sends and recovers one message receipt",
+    )
+    check(
+        resource("/v1/messages?box=sent&peer=" + BOB)["items"][0]["id"] == receipt["id"],
+        "interface reads its conversation",
+    )
+    incoming = send(bob_session, "Reader7Z", "Reply")[1]["id"]
+    check(
+        resource("/v1/messages?box=inbox")["unread"] == 1
+        and resource("/v1/messages/read", "POST", {"ids": [incoming]})["marked_read"] == 1,
+        "interface controls when a visible message is marked read",
+    )
+    resource("/v1/messages/" + incoming, "DELETE")
+    check(
+        resource("/v1/messages/read", "POST", {"all": True})["marked_read"] == 0
+        and resource("/v1/messages?box=inbox")["total"] == 0,
+        "interface can mark all read and delete its own message copy",
+    )
+    resource("/v1/contacts/" + BOB, "DELETE")
+    check(
+        resource("/v1/contacts")["total"] == 0
+        and resource("/v1/relationships")["items"][0]["muted"],
+        "removing an interface contact preserves the mute",
+    )
+    ok("/test/sign-out", method="POST", body={"who": "interface"}, base=FIXTURE)
+    check(
+        call("/v1/contacts", token, "POST", snapshot, origin=origin)[0] == 401,
+        "revocation prevents the next interface write",
+    )
+
 
 def session_delivery(sender_token):
  for session_id,owner in [('recv_sender_a',BOB),('recv_sender_b',BOB),('recv_recipient_a',ALICE),('recv_recipient_b',ALICE)]:

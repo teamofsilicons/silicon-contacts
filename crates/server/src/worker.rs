@@ -96,6 +96,15 @@ async fn enroll(app: &App) -> Result<()> {
 async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
     let v = auth::tokens(app, session_hash).await?;
     let token = string(&v, "access_token")?;
+    auth::sync_identity(app, token).await?;
+    register_subscription(app, owner, token, false).await
+}
+pub(crate) async fn register_subscription(
+    app: &App,
+    owner: &str,
+    token: &str,
+    interface: bool,
+) -> Result<()> {
     let p = app
         .app()
         .issue_user_verification(
@@ -105,7 +114,7 @@ async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
                 scopes: vec!["subscriptions.register".into()],
                 access_ttl_seconds: Some(300),
             },
-            Some(&format!("contacts-enroll:{owner}:{}", now() / 120)),
+            Some(&format!("contacts-enroll:{}:{}", hash(token), now() / 120)),
         )
         .await?;
     let r = app
@@ -123,20 +132,22 @@ async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
         ));
     }
     sqlx::query(
-        "INSERT INTO subscriptions(owner,registered_at) VALUES($1,$2) \
-         ON CONFLICT(owner) DO UPDATE SET registered_at=$2",
+        "INSERT INTO subscriptions(owner,registered_at,interface_enabled) VALUES($1,$2,$3) \
+         ON CONFLICT(owner) DO UPDATE SET registered_at=$2, \
+         interface_enabled=subscriptions.interface_enabled OR $3",
     )
     .bind(owner)
     .bind(now())
+    .bind(interface)
     .execute(&app.db)
     .await?;
-    auth::sync_identity(app, token).await?;
     Ok(())
 }
 pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()> {
     let owners = sqlx::query(
         "SELECT uuid,timezone FROM identities \
-         WHERE EXISTS(SELECT 1 FROM sessions WHERE owner=uuid AND NOT revoked)",
+         WHERE EXISTS(SELECT 1 FROM sessions WHERE owner=uuid AND NOT revoked) \
+            OR EXISTS(SELECT 1 FROM subscriptions WHERE owner=uuid AND interface_enabled)",
     )
     .fetch_all(&app.db)
     .await?;
@@ -437,9 +448,9 @@ mod tests {
             .await
             .unwrap();
         }
-        for id in ["owner", "new-york"] {
-            sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$1,'test',0,0)").bind(id).execute(&app.db).await.unwrap();
-        }
+        sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES('owner','owner','test',0,0)").execute(&app.db).await.unwrap();
+        // The New York owner uses Contacts only through an interface.
+        sqlx::query("INSERT INTO subscriptions(owner,registered_at,interface_enabled) VALUES('new-york',0,true)").execute(&app.db).await.unwrap();
         sqlx::query("INSERT INTO contacts(owner,peer,name,birthday_month,birthday_day,birthday_year,created_at,updated_at) VALUES('owner','peer','Buddy',11,6,2000,0,0)").execute(&app.db).await.unwrap();
         let at = |s: &str| {
             chrono::DateTime::parse_from_rfc3339(s)

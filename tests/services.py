@@ -9,9 +9,11 @@ ACCOUNTS={
  'eve':{'uuid':'33333333-3333-4333-8333-333333333333','id':'c:eve','display_name':'Eve Chen','kind':'carbon'},
 }
 ACCOUNTS['outsider']={'uuid':'44444444-4444-4444-8444-444444444444','id':'c:outsider','display_name':'Not Signed In','pfp_url':'https://accounts.example.test/v1/photos/outsider','kind':'carbon'}
+ACCOUNTS['interface']={'uuid':'Reader7Z','id':'si:reader','display_name':'Interface Reader','kind':'silicon'}
 DEFAULT_ACCOUNTS=copy.deepcopy(ACCOUNTS)
 DIRECTORY=False
 EXPIRE_REFRESH=False
+INTROSPECTION={}
 TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();TYPES={};RECEIVERS={};DELIVERIES={};FAIL_TING=False;FAIL_HISTORY=False;LOCK=threading.RLock()
 def valid_type(name):return isinstance(name,str) and re.fullmatch(r'silicon-contacts\.[A-Za-z0-9]+',name) is not None
 def matches_schema(value,schema):
@@ -70,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
-   for store in [TOKENS,REFRESH,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES]:store.clear()
+   for store in [TOKENS,REFRESH,INTROSPECTION,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES]:store.clear()
    ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;FAIL_HISTORY=False;EXPIRE_REFRESH=False;DIRECTORY=False
    return self.respond(200,{'ok':True})
   if p=='/test/directory':DIRECTORY=body['enabled'];return self.respond(200,{'ok':True})
@@ -80,6 +82,10 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/receiver':RECEIVERS[body['session_id']]=body['owner'];DELIVERIES.setdefault(body['session_id'],[]);return self.respond(200,{'ok':True})
   if p=='/test/close-receiver':RECEIVERS.pop(body['session_id'],None);return self.respond(200,{'ok':True})
   if p=='/test/profile':ACCOUNTS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
+  if p=='/test/app-access':
+   pair=issue(body['who'])
+   INTROSPECTION[pair['access_token']]=body.get('introspection',{})
+   return self.respond(200,pair)
   if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
    token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':body.get('issuing_app','test-notes')},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']) if body.get('kind') != 'app_verification' else None,'scopes':body['scopes']};return self.respond(200,{'token':token})
@@ -106,7 +112,13 @@ class Handler(BaseHTTPRequestHandler):
     if EXPIRE_REFRESH and 'refresh_token' in body:
      v['access_token_expires_at']='2020-01-01T00:00:00Z';EXPIRE_REFRESH=False
     RECEIPTS[key]=(fingerprint,v);return self.respond(200,v)
-  if p=='/v1/oauth/introspect':return self.respond(200,{'active':body['token'] in TOKENS,'sub':ACCOUNTS[TOKENS[body['token']]]['uuid'] if body['token'] in TOKENS else None})
+  if p=='/v1/oauth/introspect':
+   token=body['token'];who=TOKENS.get(token) or REFRESH.get(token)
+   if not who:return self.respond(200,{'active':False})
+   claims={'active':True,'token_type':'access_token' if token in TOKENS else 'refresh_token','client_id':'silicon-contacts','sub':ACCOUNTS[who]['uuid'],**INTROSPECTION.get(token,{})}
+   if claims.get('outage'):return self.fail(503,'unavailable')
+   if claims.get('exp',time.time()+1800)<=time.time():return self.respond(200,{'active':False})
+   return self.respond(200,claims)
   if p=='/v1/oauth/revoke':
    who=TOKENS.pop(body['token'],None)
    for token in list(TOKENS):

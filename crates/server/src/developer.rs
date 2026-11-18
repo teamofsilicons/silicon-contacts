@@ -102,6 +102,21 @@ async fn lookup(
     ))
 }
 
+pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
+    if headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Developer "))
+    {
+        return Err(Error::new(
+            403,
+            "insufficient_scope",
+            "The developer connection cannot manage relationship settings.",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,19 +253,4 @@ mod tests {
         upstream.abort();
         Ok(())
     }
-}
-
-pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
-    if headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Developer "))
-    {
-        return Err(Error::new(
-            403,
-            "insufficient_scope",
-            "The developer connection cannot manage relationship settings.",
-        ));
-    }
-    Ok(())
 }

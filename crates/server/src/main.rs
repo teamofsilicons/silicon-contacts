@@ -10,7 +10,8 @@ use aes_gcm::{
 };
 use axum::{
     Json, Router,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -20,7 +21,10 @@ use sha2::{Digest, Sha256};
 use silicon_accounts_client::{AccountsClient, AppClient};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::{ServeDir, ServeFile},
+};
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct App {
@@ -193,10 +197,44 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::spawn(worker::run(app.clone()));
     let web = env("CONTACTS_WEB_DIR", "web/dist");
+    let documentation = Router::new()
+        .route_service("/docs/api.md", ServeFile::new(format!("{web}/docs/api.md")))
+        .route_service(
+            "/docs/openapi.yaml",
+            ServeFile::new(format!("{web}/docs/openapi.yaml")),
+        )
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::HEAD]),
+        );
+    let resources = api::routes()
+        .route("/v1/me", get(auth::me))
+        .route(
+            "/v1/notifications/subscription",
+            axum::routing::post(auth::subscribe),
+        )
+        .route_layer(from_fn_with_state((app.clone(), true), auth::check_origin))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([
+                    Method::GET,
+                    Method::HEAD,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                ])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::HeaderName::from_static("idempotency-key"),
+                ]),
+        );
     let router = Router::new()
         .route("/health", get(health))
         .merge(auth::routes())
-        .merge(api::routes())
         .merge(developer::routes())
         .route(
             "/v1/integrations/briefcase/share-check",
@@ -218,15 +256,15 @@ async fn main() -> anyhow::Result<()> {
                 )
             }),
         )
+        .route_layer(from_fn_with_state((app.clone(), false), auth::check_origin))
+        .merge(resources)
+        .merge(documentation)
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
         .fallback_service(
             // Client-side routes such as /inbox are pages, not missing files.
             ServeDir::new(&web).fallback(ServeFile::new(format!("{web}/index.html"))),
         )
-        .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
-            auth::protect,
-        ))
+        .layer(from_fn(auth::security_headers))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(env("CONTACTS_BIND", "127.0.0.1:8798")).await?;
     tracing::info!(address=%listener.local_addr()?,"Contacts listening");
