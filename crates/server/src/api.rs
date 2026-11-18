@@ -34,7 +34,8 @@ macro_rules! contact_select {
 }
 macro_rules! contact_filter {
     () => {
-        "c.owner=$1 AND (c.name ILIKE $2 OR i.public_id ILIKE $2)"
+        "c.owner=$1 AND (c.name ILIKE $2 OR i.public_id ILIKE $2) \
+         AND ($3::text IS NULL OR i.profile->>'kind'=$3) AND ($4::smallint IS NULL OR c.trust=$4)"
     };
 }
 macro_rules! message_peer {
@@ -59,6 +60,8 @@ struct List {
     offset: i64,
     limit: Option<i64>,
     q: Option<String>,
+    kind: Option<silicon_accounts_client::types::AccountKind>,
+    trust: Option<u8>,
     peer: Option<String>,
     #[serde(rename = "box")]
     box_: Option<String>,
@@ -116,13 +119,17 @@ async fn contacts(
     let a = auth::actor(&app, &h, "contacts.read").await?;
     let (limit, offset) = paging(&q)?;
     let search = format!("%{}%", q.q.as_deref().unwrap_or(""));
+    let kind = q.kind.map(|kind| kind.as_str());
+    let trust = q.trust.map(i16::from);
     let rows = sqlx::query(concat!(
         contact_select!(),
         contact_filter!(),
-        " ORDER BY lower(c.name),c.peer LIMIT $3 OFFSET $4"
+        " ORDER BY lower(c.name),c.peer LIMIT $5 OFFSET $6"
     ))
     .bind(&a.uuid)
     .bind(&search)
+    .bind(kind)
+    .bind(trust)
     .bind(limit)
     .bind(offset)
     .fetch_all(&app.db)
@@ -133,6 +140,8 @@ async fn contacts(
     ))
     .bind(&a.uuid)
     .bind(&search)
+    .bind(kind)
+    .bind(trust)
     .fetch_one(&app.db)
     .await?;
     let mut items = Vec::new();

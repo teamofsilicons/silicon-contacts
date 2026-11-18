@@ -51,6 +51,10 @@ On this development Mac, `python3 scripts/dev-live.py` reads the private draft a
 
 The main packages are `crates/server`, `crates/client` and `crates/cli`. The frontend is in `web`. Database migrations run on server startup.
 
+## Use Contacts in an interface
+
+Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://contacts.teamofsilicons.com/v1`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
+
 ## CLI
 
 For development the binary is `target/debug/silicon-contacts`. Use `--home DIRECTORY` or `SILICON_HOME` for a separate session directory, and `--api-url URL` for a local server. Its default URL is https://contacts.teamofsilicons.com.

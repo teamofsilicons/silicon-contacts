@@ -1,6 +1,55 @@
-# Contacts API v1
+# Silicon Contacts interface API v1
 
-All endpoints use the same origin as the frontend. JSON errors have `error.code` and `error.message`; extractor errors for malformed JSON, UUID paths or multipart uploads may use HTTP plain text. Authentication, permission, policy and application errors use JSON. Times are Unix seconds. IDs identifying owners/peers are permanent Accounts UUIDs; current `c:id`/`si:id` values are display/lookup names.
+Build an address book, contact picker, inbox or full Contacts frontend against **https://contacts.teamofsilicons.com/v1**. The interface and the Contacts app share the signed-in account's saved details, photos, rules, settings and message history. Import the [OpenAPI description](https://contacts.teamofsilicons.com/docs/openapi.yaml) for operation IDs, parameters and response schemas.
+
+## Connect an interface
+
+1. Include `silicon-contacts` in your interface's app IDs. After Accounts sign-in, read `apps["silicon-contacts"].access_token` from the authorized response. If the account has not granted Contacts access, offer sign-in before loading private data.
+2. Send that token in `Authorization: Bearer TOKEN` on **every** Contacts resource request, including private photo downloads. Keep the interface secret and refresh credentials on the interface backend. The interface owns renewal and sign-out.
+3. Call `GET /v1/me` for the permanent owner UUID and their current profile. Contacts checks live Accounts introspection for an active access token issued to `silicon-contacts` and matches its subject to Accounts userinfo. Each resource handler applies the same owner, participant and recipient-policy checks used by the native frontend. An app access token grants the signed-in account's Contacts operations. Accounts profile and optional timezone scopes control identity fields. The narrower proof scopes in the table below apply to delegated OBO calls only.
+4. If the account wants Ting notifications, call `POST /v1/notifications/subscription` once after authorization. Inbox and address-book operations work independently of enrollment.
+
+From a different browser origin, set `credentials: "omit"`. The resource API supports CORS preflights for `Authorization`, `Content-Type` and `Idempotency-Key`. Cookie sessions, CLI sessions, proof-based integrations and local sign-in routes are for their existing first-party or server-side callers.
+
+```js
+// signIn is the authorized response from your interface's Accounts sign-in.
+const access = signIn.apps["silicon-contacts"].access_token;
+const api = "https://contacts.teamofsilicons.com/v1";
+async function contacts(path, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${access}`);
+  const response = await fetch(api + path, { ...options, headers, credentials: "omit" });
+  if (!response.ok) {
+    const failure = await response.text();
+    throw new Error(`Contacts ${response.status}: ${failure}`);
+  }
+  return response;
+}
+
+const { account } = await (await contacts("/me")).json();
+const page = await (await contacts("/contacts?kind=silicon&limit=25")).json();
+// After the person selects a peer and confirms the saved name:
+const peer = await (await contacts("/lookup?q=" + encodeURIComponent(selectedId))).json();
+const saved = await (await contacts("/contacts", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ id: peer.uuid, name: chosenName, trust: 1 }),
+})).json();
+```
+
+A new address book returns `{"items":[],"total":0,"offset":0,"limit":25}` for this list request. A contact save returns the complete saved contact. For example, an account saving a peer for the first time might receive this response.
+
+```json
+{
+  "uuid": "22222222-2222-4222-8222-222222222222",
+  "account": {"uuid":"22222222-2222-4222-8222-222222222222","id":"si:assistant","kind":"silicon","display_name":"Assistant","pfp_url":"","status":"active"},
+  "name": "Research partner", "note": "", "phone": "", "email": "", "photo_id": null,
+  "birthday_month": null, "birthday_day": null, "birthday_year": null,
+  "trust": 1, "muted": false, "blocked": false
+}
+```
+
+Key contacts and conversations by the permanent Accounts `uuid` string, preserving case for older identifiers. Use the current `c:id` or `si:id` for display and lookup. Encode IDs as single URL segments and encode query values. Timestamps in Contacts resources are Unix seconds.
 
 ## Authentication and OBO
 
@@ -24,6 +73,7 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 | `/v1/messages` | POST | `messages.write` |
 | `/v1/messages/read` | POST | `messages.write` |
 | `/v1/messages/UUID` | DELETE | `messages.write` |
+| `/v1/notifications/subscription` | POST | Direct Contacts app access token |
 
 `/health` is unauthenticated database readiness. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
 
@@ -35,7 +85,7 @@ Contacts verifies a Silicon Accounts App verification proof issued by `briefcase
 
 ## Contacts
 
-Lists accept `limit` (1–200, default 100), `offset` (default 0), and `q` for case-insensitive name/current-ID matching. Responses contain `items`, `total`, `offset`, `limit`.
+List contacts with `limit` (clamped to 1–200, default 100), `offset` (nonnegative, default 0), and optional `q` for case-insensitive saved-name/current-ID matching. Combine `kind=carbon|silicon` and an exact `trust` filter (`trust=2` for Trusted). Results are sorted by saved name then UUID. Advance `offset` by the number of returned `items` until you reach the filtered `total` or an empty page. Concurrent edits can move items between pages.
 
 POST and PUT replace the complete saved-details snapshot. Preserve fields you want to retain when updating; omitted optional details are cleared/defaulted. Example:
 
@@ -58,15 +108,31 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
-Account objects contain public identifiers plus the display name and picture that Accounts permits Contacts to read. Basic app-level identity lookups omit names/photos, so Contacts reads these two fields from its Accounts user-base entry only while that membership is active with the profile grant. Missing membership, removed access or a missing profile grant clears the Accounts picture. Email, phone, timezone and other private membership fields are never copied to another person's address book. Saved contact details are always the owner's own fields. A saved custom photo takes precedence; if it fails to load, the UI tries the permitted Accounts photo before initials.
+Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
+
+```js
+const upload = new FormData();
+upload.append("file", selectedFile);
+const photo = await (await contacts("/photos", { method: "POST", body: upload })).json();
+// Include photo.id as photo_id on the next complete contact save.
+const image = URL.createObjectURL(await (await contacts("/photos/" + photo.id)).blob());
+// After removing the image from the page:
+URL.revokeObjectURL(image);
+```
 
 ## Messages and policy
 
-POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header. Bodies contain 1–10,000 characters. Reuse the same key with the same recipient UUID and exact body to recover an ambiguous send; using the key for a different message yields 409. The recipient is resolved to UUID before the operation fingerprint is calculated. Concurrent retries create one durable message, at most one recipient notification, and at most one explicitly requested sender confirmation.
+POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header of 1–200 bytes. The body must contain non-whitespace text and fit in 10,000 UTF-8 bytes. Generate one key per intentional send. Persist the key, exact body and recipient UUID while awaiting a receipt. Replaying the request recovers the same result. Changing the recipient or text for a used key returns 409. Concurrent retries create one durable message, at most one recipient notification, and at most one requested sender confirmation.
+
+```json
+{"id":"8be0c36d-8c1a-45ec-9030-361bc015e67f","sender":"11111111-1111-4111-8111-111111111111","recipient":"22222222-2222-4222-8222-222222222222","body":"Hello","created_at":1794956400,"read_at":null,"notification":"pending"}
+```
 
 Optionally include `"session_id":"recv_..."` to request a separate `silicon-contacts.messageSent` confirmation for the authenticated sender's initiating Ting session. The normal recipient notification remains account-wide. The response includes `confirmation_session_id`; the confirmation means Contacts accepted/stored the message, not that its recipient received or read it. Ting validates the session/account pairing before delivery. An inactive or mismatched session expires only the confirmation, without undoing the message or broadcasting feedback elsewhere. A retry with the same key returns the original receipt and keeps the first confirmation target; it never creates another event or retargets the old one. The synchronous HTTP response remains the primary receipt and no Ting confirmation is created when `session_id` is omitted.
 
 GET lists accept pagination plus `box=all|inbox|sent` and `peer=UUID`. They return newest accepted messages first, including deterministic ordering within one second, and an account-wide `unread` count. Read requests never mutate read state. POST `/v1/messages/read` with `{"ids":["UUID"]}` (up to 1,000) or `{"all":true}`. Only the represented recipient can mark their messages read. DELETE hides the caller's copy; it does not delete the other participant's copy.
+
+To build a thread list, group messages by `peer.uuid` as pages arrive. Each row carries the viewer's saved `name` (nullable), the peer's public profile, and `muted`/`blocked`. Open a thread with `GET /v1/messages?peer=UUID`. Mark only visible incoming messages read on display. A successful mark returns e.g. `{"marked_read":2}`. Poll while the inbox is open or refetch when Ting signals a change.
 
 PUT `/v1/relationships/ID_OR_UUID` accepts optional `muted` and `blocked` booleans. PATCH `/v1/settings` accepts optional `mute_unknown` and `block_unknown`. Both settings default false. A specific block takes precedence, then noncontact refusal, then per-ID or noncontact mute. Muting stores the message without an individual Ting. A mute cannot override refusal. Saved and unsaved IDs both support independent mute/block state.
 
@@ -78,6 +144,21 @@ Accepted messages and their outbox events commit in one PostgreSQL transaction. 
 
 Ting 0.4 types are `silicon-contacts.messageReceived`, `silicon-contacts.messageSent`, `silicon-contacts.birthdayReminded` and `silicon-contacts.inboxUnread`, each with a registered JSON Schema. Incoming messages attribute `from` to the authenticated sender UUID. Incoming messages and reminders specify the recipient UUID with `for` and omit `session_id`, so all active receivers for that account are eligible. Optional send confirmations use both the sender UUID and initiating `session_id`. Receiving a Ting never marks the Contacts message read. See [session design and legacy recovery](TING_SESSIONS.md).
 
-Ting requires the recipient's consented subscription. Contacts registers it using Accounts user verification after the recipient signs in. Messages to an account that has not signed in are still stored; notification delivery waits for a valid subscription. Signing out does not destroy history. Revoked Accounts authority cannot be used to register a new subscription.
+For interface-only accounts, `POST /v1/notifications/subscription` with the Contacts access token and an empty body registers the represented account with Ting and enables scheduled reminders. Success returns `{"subscribed":true}`. The operation can be retried, including after a 503. Contacts uses the access token to obtain a short-lived user-verification proof and stores the enrollment without saving the interface's credentials. The subscription is account-wide and can deliver while the interface is closed. Manage delivery preferences and receivers in Ting. Native Contacts sign-in enrolls through its existing worker. Accepted inbox messages remain available even when Ting is unavailable. Contacts delivers events through Ting and offers no separate webhook or WebSocket feed.
 
 The scheduler checks every 30 seconds. Birthdays are due at local midnight, daily unread totals at 20:00, with one event key per owner/date (and birthday contact). UTC is used when timezone is absent/invalid. After downtime, due events for the current local day catch up; previous dates are not backfilled. February 29 birthdays run on February 29 in leap years. A birth year adds age in brackets. No unread reminder is created for a zero count.
+
+## Errors, retries and support
+
+Resource successes return HTTP 200. Application errors use `{"error":{"code":"contact_not_found","message":"This account is not in your contacts."}}`. Malformed queries, JSON, media types and multipart requests can return plain text with a 4xx status. Check the HTTP status before parsing.
+
+| Status | Interface action |
+| --- | --- |
+| 401 | Obtain a fresh Contacts access token through the interface's Accounts session. Expired, revoked, wrong-app and refresh tokens cannot read or modify data. Request sign-in or consent if renewal fails. |
+| 403 | Check the browser origin/cookies, delegated proof scope or recipient policy. Surface a block or noncontact refusal to the sender. |
+| 404 | The directory account, saved contact, owned photo or visible resource could not be found. Refresh the relevant list. |
+| 409 | For `idempotency_conflict`, recover the original send with its original inputs. Use a new key for a new message. |
+| 413, 415, 422 | Check the upload size, content type and field constraints before retrying. |
+| 429, 5xx, network error | Back off with jitter and honor `Retry-After` when supplied. Contacts publishes no fixed per-interface request quota. An Accounts outage can return 503. |
+
+Contact writes replace a snapshot for one owner and peer. Repeating a settings or relationship change reapplies its fields. A second contact removal may return 404. Each successful photo upload creates a new photo ID, so a blind retry can create another upload. Message sends have the dedicated idempotency contract above. Keep tokens and private contact or message contents out of support reports. Include the HTTP method, route, status, error code and UTC time when contacting [Team of Silicons](mailto:hello@teamofsilicons.com).
