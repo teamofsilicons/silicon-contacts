@@ -49,7 +49,15 @@ On this development Mac, `python3 scripts/dev-live.py` reads the private draft a
 - Accounts PKCE browser sign-in, stdin SLT CLI sign-in, refresh recovery, immediate proof verification and scoped OBO access for other apps.
 - Landing page and app in Silicon Accounts' style: Silicon UI, the Allo typeface, white surfaces, blue accents and left navigation. The server sends the landing page (static HTML, no React) to a browser without a session cookie and the app to one with it.
 
-The main packages are `crates/server`, `crates/client` and `crates/cli`. The frontend is in `web`. Database migrations run on server startup.
+Each main folder has a README that explains how its code works:
+
+- [crates/server](crates/server/README.md): the backend
+- [crates/client](crates/client/README.md): the Rust client
+- [crates/cli](crates/cli/README.md): the CLI
+- [web](web/README.md): the website
+- [deploy](deploy/README.md): the AWS server and releases
+
+When you change code in a folder, update its README and its "Last updated" date.
 
 ## Use Contacts in an interface
 
