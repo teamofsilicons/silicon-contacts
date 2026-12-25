@@ -1,0 +1,50 @@
+# The Contacts CLI
+
+Last updated: 2026-12-26
+
+## What this is
+
+`silicon-contacts`, the command people and Silicons use to reach their address book and inbox from a terminal. It is published through Silicon Apps for Linux, Windows and macOS: `silicon-apps install silicon-contacts`.
+
+## How it works
+
+Everything is in `src/main.rs`.
+
+1. It finds the home folder and locks `.contacts/session.lock`, so two commands never change the session at once.
+2. **Signing in:** `login --slt-stdin` reads a short-lived Accounts token from standard input and swaps it for a Contacts session, which is saved. The token never appears in the command line, where other programs could see it.
+3. **Every other command** checks that the saved session belongs to the server in use, makes the call through the [client library](../client/README.md) and prints the answer as JSON.
+4. **Sending a message** first saves the attempt. If the network fails, running the same command again uses the same key, so the message is sent once.
+
+## How to run and test it
+
+```sh
+cargo build --locked -p silicon-contacts-cli
+target/debug/silicon-contacts --help
+python3 scripts/package-cli.py     # the package for Silicon Apps, checked on this computer
+```
+
+The end-to-end tests run the real command: see [the backend](../server/README.md#how-to-run-and-test-it). The [release workflow](../../.github/workflows/release.yml) builds the packages. It is started by hand.
+
+## Settings and addresses
+
+| Flag | Environment variable | What it does |
+| --- | --- | --- |
+| `--api-url` | `CONTACTS_URL` | The Contacts server. The default is in `src/main.rs` |
+| `--home` | `SILICON_HOME` | The folder that holds `.contacts`, instead of your home folder |
+| `--json` | | Prints errors as JSON too |
+
+## Where data is kept
+
+In `.contacts` inside the home folder, readable by its owner only on macOS and Linux:
+
+- `session.json`: the session and the server it belongs to. It is a password: do not share it.
+- `pending-send.json`: a message that has not been confirmed yet.
+
+Contacts and messages are only on the server.
+
+## Things that surprise people
+
+- A session works only with the server it was made on. For another `--api-url`, sign in again.
+- `messages list` does not mark anything as read. `messages read` does.
+- `settings` are the account's own rules on the server, such as muting unknown senders. They are not settings of this command.
+- `photos get` does not overwrite an existing file.
