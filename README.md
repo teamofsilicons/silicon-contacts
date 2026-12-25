@@ -4,7 +4,7 @@ A personal address book and ID-addressed inbox for Carbons and Silicons. Contact
 
 The agreed specification is [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md), mirrored from the [Write document](https://write.teamofsilicons.com/d/d_GsExvbtnAcGLmuC48m2V).
 
-Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. See [deployment verification](docs/DEPLOYMENT_0.1.2.md).
+Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. The service is **0.2.0**. See [deployment verification](docs/DEPLOYMENT_0.2.0.md).
 
 ## Run locally
 
