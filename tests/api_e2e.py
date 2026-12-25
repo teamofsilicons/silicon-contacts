@@ -87,6 +87,11 @@ def main():
  check(call('/v1/contacts',check_proof,proof=True)[0]==403,'share check cannot read the address book')
  for changes in [{'issuing_app':'other-app'},{'receiving_app':'other-app'},{'scopes':['contacts.read']},{'kind':'user_verification','who':'alice'}]:
   check(share_check(share_check_proof(ALICE,BOB,**changes),ALICE,BOB)[0]==403,'share check rejects mismatched proof '+str(changes))
+ dm_proof = share_check_proof(ALICE,BOB,issuing_app='dm',scopes=['dm.contact.check','recipient:'+ALICE,'sender:'+BOB])
+ def dm_check(proof,recipient,sender):
+  return call('/v1/integrations/dm/contact-check',proof,'POST',{'recipient':recipient,'sender':sender},proof=True)
+ check(dm_check(dm_proof,ALICE,BOB)==(200,{'saved':True}),'DM gets only the saved-peer decision')
+ check(dm_check(check_proof,ALICE,BOB)[0]==403 and dm_check(dm_proof,BOB,ALICE)[0]==403,'DM requires its own proof for the exact pair')
  check(share_check(None,ALICE,BOB)[0]==401,'share check requires server proof')
  db("INSERT INTO identities(uuid,public_id,profile,updated_at) VALUES ('Peer7Z','si:legacy','{}',0)")
  db("INSERT INTO contacts(owner,peer,name,created_at,updated_at) VALUES ('"+EVE+"','Peer7Z','Legacy contact',0,0)")
@@ -310,6 +315,7 @@ def interface_access(alice_session, bob_session):
         "/v1/auth/logout",
         "/v1/integrations/developer/connection",
         "/v1/integrations/briefcase/share-check",
+        "/v1/integrations/dm/contact-check",
     ]:
         with raw(path, "OPTIONS", requested) as r:
             check(

@@ -237,6 +237,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(auth::routes())
         .merge(developer::routes())
         .route(
+            "/v1/integrations/dm/contact-check",
+            axum::routing::post(briefcase::dm_check),
+        )
+        .route(
             "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
         )
