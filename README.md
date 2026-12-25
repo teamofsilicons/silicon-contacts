@@ -8,7 +8,7 @@ Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published thro
 
 ## Run locally
 
-Requirements: Rust with the edition 2024 toolchain, Node.js 22.12+ or 24+, pnpm, PostgreSQL 16+, Python 3, and access to the official Accounts client Git dependency. Cargo.lock and pnpm-lock.yaml pin dependencies.
+Requirements: Rust with the edition 2024 toolchain, Node.js 22.12+ or 24+, pnpm, PostgreSQL 16+ and Python 3. Cargo.lock and pnpm-lock.yaml pin dependencies.
 
 ```sh
 cargo build --locked --workspace
