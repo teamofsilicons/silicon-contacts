@@ -1,6 +1,6 @@
 # Production deployment — 2026-11-06
 
-Historical deployment record. The current release is [Contacts 0.1.2, deployed 2026-11-13](DEPLOYMENT_0.1.2.md); the one before it is [Contacts 0.1.1](DEPLOYMENT_0.1.1.md).
+Historical deployment record. The current release is [Contacts 0.2.0, deployed 2026-12-25](DEPLOYMENT_0.2.0.md); earlier ones are [0.1.2](DEPLOYMENT_0.1.2.md) and [0.1.1](DEPLOYMENT_0.1.1.md).
 
 Public service: https://contacts.teamofsilicons.com. Silicon Apps registration `silicon-contacts` is published with production CLI version `0.1.0`.
 
@@ -15,7 +15,7 @@ Public service: https://contacts.teamofsilicons.com. Silicon Apps registration `
 
 ## Infrastructure
 
-AWS profile `silicon-production`, region `us-east-2`, CloudFormation stack `silicon-contacts-production`. Dedicated `t4g.small` instance `i-05dcb4182d315254b`, Elastic IP `3.128.220.15`, encrypted retained 24 GiB gp3 volume. Stack and instance termination protection are enabled. Only HTTP/HTTPS ingress is public; administration uses SSM and IMDSv2. PostgreSQL and the API listen on loopback.
+AWS profile `silicon-deployment`, region `us-east-2`, CloudFormation stack `silicon-contacts-production`. Dedicated `t4g.small` instance `i-05dcb4182d315254b`, Elastic IP `3.128.220.15`, encrypted retained 24 GiB gp3 volume. Stack and instance termination protection are enabled. Only HTTP/HTTPS ingress is public; administration uses SSM and IMDSv2. PostgreSQL and the API listen on loopback.
 
 Runtime secret: `silicon-contacts/production/runtime` in Secrets Manager. Its app credential, encryption key and database password never belong in source, terminal arguments or deployment command payloads. Root-only service environment file: `/etc/contacts/api.env`.
 

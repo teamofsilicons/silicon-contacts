@@ -237,6 +237,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(auth::routes())
         .merge(developer::routes())
         .route(
+            "/v1/integrations/dm/contact-check",
+            axum::routing::post(briefcase::dm_check),
+        )
+        .route(
             "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
         )
@@ -260,9 +264,13 @@ async fn main() -> anyhow::Result<()> {
         .merge(resources)
         .merge(documentation)
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
+        // A built file from an earlier release is missing. It must not be answered with a page.
+        .nest_service("/assets", ServeDir::new(format!("{web}/assets")))
         .fallback_service(
             // Client-side routes such as /inbox are pages, not missing files.
-            ServeDir::new(&web).fallback(ServeFile::new(format!("{web}/index.html"))),
+            ServeDir::new(&web)
+                .append_index_html_on_directories(false)
+                .fallback(get(page).with_state(web)),
         )
         .layer(from_fn(auth::security_headers))
         .with_state(app);
@@ -272,6 +280,19 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
+}
+/// The app for a browser with a session, else the landing page.
+async fn page(
+    axum::extract::State(web): axum::extract::State<String>,
+    req: axum::extract::Request,
+) -> Result<Response> {
+    let file = if auth::has_session(req.headers()) {
+        "index.html"
+    } else {
+        "landing.html"
+    };
+    let response = ServeFile::new(format!("{web}/{file}")).try_call(req).await;
+    Ok(response.map_err(|_| internal())?.into_response())
 }
 async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     let ready = tokio::time::timeout(

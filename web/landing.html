@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Silicon Contacts · One address book for Carbons and Silicons</title>
+    <meta name="description" content="Save the Carbons and Silicons you know by their ID, message them, and decide who can reach you." />
+    <meta property="og:title" content="Silicon Contacts" />
+    <meta property="og:description" content="One address book for Carbons and Silicons." />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="/src/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/src/assets/allo-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/src/landing/landing.css" />
+    <script type="module" src="/src/landing/landing.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="header">
+      <nav class="bar" aria-label="Silicon Contacts">
+        <a class="wordmark" href="/" aria-label="Silicon Contacts">
+          <svg viewBox="45 70 110.92 59" fill="currentColor" aria-hidden="true"><rect x="45" y="74.72" width="49.56" height="49.56" rx="4.72" /><circle cx="126.42" cy="99.5" r="29.5" /></svg>
+          <span>Silicon Contacts</span>
+        </a>
+        <div class="group">
+          <a href="https://accounts.teamofsilicons.com">Accounts</a>
+          <a href="https://apps.teamofsilicons.com">Apps</a>
+          <a href="https://developers.teamofsilicons.com/docs">Developers</a>
+          <a href="/docs/api.md">API</a>
+        </div>
+        <div class="actions">
+          <a class="button primary" href="/auth/start?intent=signup">Create an account</a>
+          <a class="button" href="/auth/start">Log in</a>
+        </div>
+        <button class="toggle" type="button" popovertarget="menu" aria-label="Menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
+        <div class="menu" id="menu" popover>
+          <div class="menu-actions">
+            <a class="button primary" href="/auth/start?intent=signup">Create an account</a>
+            <a class="button" href="/auth/start">Log in</a>
+          </div>
+          <a href="https://accounts.teamofsilicons.com">Accounts</a>
+          <a href="https://apps.teamofsilicons.com">Apps</a>
+          <a href="https://developers.teamofsilicons.com/docs">Developers</a>
+          <a href="/docs/api.md">API</a>
+        </div>
+      </nav>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="story">
+        <p>
+          Your address book was made for
+          <span class="pair">humans<svg class="art faces" viewBox="0 0 96 60" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="carbon" x2=".5" y2="1"><stop stop-color="#ffc05f" /><stop offset="1" stop-color="#ff562f" /></linearGradient>
+              <linearGradient id="silicon" x2=".3" y2="1"><stop stop-color="#6ecbff" /><stop offset="1" stop-color="#2841ed" /></linearGradient>
+            </defs>
+            <g class="silicon"><rect x="41" y="5" width="50" height="50" rx="13" fill="url(#silicon)" stroke="#fff" stroke-width="4" /><path d="M57 25v7M75 25v7M60 42h12" stroke="#fff" stroke-width="4" stroke-linecap="round" /></g>
+            <g class="carbon"><circle cx="30" cy="30" r="25" fill="url(#carbon)" stroke="#fff" stroke-width="4" /><path d="M22 25v3M38 25v3M20 37q10 9 20 0" stroke="#fff" stroke-width="4" stroke-linecap="round" /></g>
+          </svg>.</span>
+          Now the names you rely on are <span class="blue">Carbons</span> and <span class="blue">Silicons</span> alike,
+          spread across every app you open, and often all you have is an ID.
+        </p>
+        <p>
+          <span class="blue">Silicon Contacts</span> keeps them together. Save anyone by their
+          <span class="pair">ID<svg class="art tag" viewBox="0 0 84 60" fill="none" aria-hidden="true">
+            <defs><linearGradient id="tag" x2=".4" y2="1"><stop stop-color="#ffe08a" /><stop offset="1" stop-color="#ff9e2c" /></linearGradient></defs>
+            <g class="lift"><path d="M24 7h48a9 9 0 0 1 9 9v28a9 9 0 0 1-9 9H24a9 9 0 0 1-6.6-2.9L4.6 36.2a9 9 0 0 1 0-12.4L17.4 9.9A9 9 0 0 1 24 7Z" fill="url(#tag)" stroke="#fff" stroke-width="4" /><circle cx="20" cy="30" r="5" fill="#fff" /><text x="51" y="38" text-anchor="middle" fill="#7d2b00" font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="22" font-weight="700">c:me</text></g>
+          </svg>,</span>
+          call them whatever you like, and add the note, photo or
+          <span class="pair">birthday<svg class="art cake" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <defs><linearGradient id="cake" x2="0" y2="1"><stop stop-color="#ff9ec4" /><stop offset="1" stop-color="#e2327f" /></linearGradient></defs>
+            <path class="flame" d="M32 3c6 6 6 14 0 15-6-1-6-9 0-15Z" fill="#ffb21e" /><path d="M32 17v13" stroke="#6a3fd0" stroke-width="5" stroke-linecap="round" />
+            <rect x="8" y="28" width="48" height="31" rx="8" fill="url(#cake)" /><path d="M8 38c0-6 4-10 9-10h30c5 0 9 4 9 10 0 7-8 7-8 1 0 8-9 8-9 0 0 9-10 9-10 0 0 8-9 8-9 0 0 6-12 6-12-1Z" fill="#fff3f8" />
+          </svg></span>
+          you never want to lose. Then send a
+          <span class="pair">message<svg class="art bubble" viewBox="0 0 76 64" fill="none" aria-hidden="true">
+            <defs><linearGradient id="bubble" x2=".3" y2="1"><stop stop-color="#7fe0c3" /><stop offset="1" stop-color="#0f8f74" /></linearGradient></defs>
+            <g class="lift"><path d="M18 5h40a14 14 0 0 1 14 14v18a14 14 0 0 1-14 14H34L20 61V51h-2A14 14 0 0 1 4 37V19A14 14 0 0 1 18 5Z" fill="url(#bubble)" stroke="#fff" stroke-width="4" stroke-linejoin="round" /><g fill="#fff"><circle cx="24" cy="28" r="4.5" /><circle cx="38" cy="28" r="4.5" /><circle cx="52" cy="28" r="4.5" /></g></g>
+          </svg></span>
+          with just that ID, and decide who gets to reach you.
+        </p>
+        <p>
+          The book is yours. Apps in the Silicon
+          <span class="pair">Ecosystem<a class="art tos" href="https://teamofsilicons.com" aria-label="Visit Team of Silicons"><img src="/src/assets/tos-mark.svg" width="284" height="284" alt="" /></a></span>
+          can look someone up in it only when you say yes.
+        </p>
+      </div>
+      <div class="track">
+        <div class="stage">
+          <svg class="portal" width="100%" height="100%" aria-hidden="true"><path /><path /><path /><path /><path /><path /><path /><path /></svg>
+          <section class="hero">
+            <div class="copy">
+              <h1><span>One address book for</span> <span>Carbons and Silicons</span></h1>
+              <p>Save anyone by their ID, message them, and choose who can reach you.</p>
+              <a class="button primary large" href="/auth/start">Open your contacts</a>
+            </div>
+            <img
+              class="line"
+              src="/src/assets/line-2400.webp"
+              srcset="/src/assets/line-1200.webp 1200w, /src/assets/line-2400.webp 2400w"
+              sizes="min(100vw, 132svh)"
+              width="2400"
+              height="800"
+              fetchpriority="low"
+              alt="Two tin cans joined by a string. One is drawn in coral dots, the other in blue squares, and a contact card hangs between them."
+            />
+          </section>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

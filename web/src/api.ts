@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 export type Account = {
   uuid: string;
   id: string;
@@ -29,10 +29,16 @@ export type Message = {
   body: string;
   created_at: number;
   read_at: number | null;
+};
+/** Everyone this account has exchanged messages with, by latest message. */
+export type Conversation = {
   peer: Account;
   name: string | null;
+  photo_id: string | null;
   muted: boolean;
   blocked: boolean;
+  unread: number;
+  message: Pick<Message, "id" | "sender" | "body" | "created_at">;
 };
 export type Relation = {
   uuid: string;
@@ -103,35 +109,55 @@ export async function every<T>(
   }
   return { items, unread };
 }
+const retry = (n: number, e: Error) =>
+  !(e instanceof ApiError && e.status < 500) && n < 2;
 export const useMe = () =>
   useQuery({
     queryKey: ["me"],
     queryFn: () => request<{ account: Account }>("/v1/me"),
-    retry: (n, e) => !(e instanceof ApiError && e.status === 401) && n < 2,
-    staleTime: 30000,
+    retry,
+    staleTime: 30_000,
   });
-export const useContacts = (enabled: boolean) =>
+export const useContacts = () =>
   useQuery({
     queryKey: ["contacts"],
     queryFn: () => every<Contact>("/v1/contacts"),
-    enabled,
+    retry,
+    staleTime: 30_000,
   });
-export const useMessages = (enabled: boolean) =>
+/** The app's one poll: a small summary, however long the history is. */
+export const useConversations = () =>
   useQuery({
-    queryKey: ["messages"],
-    queryFn: () => every<Message>("/v1/messages"),
-    enabled,
+    queryKey: ["conversations"],
+    queryFn: () => every<Conversation>("/v1/conversations"),
+    retry,
     refetchInterval: 5000,
   });
-export const useRelations = (enabled: boolean) =>
+const PAGE = 50;
+/** One conversation, newest first. */
+export const useMessages = (peer: string) =>
+  useInfiniteQuery({
+    queryKey: ["messages", peer],
+    queryFn: ({ pageParam }) =>
+      request<{ items: Message[]; total: number; offset: number }>(
+        `/v1/messages?peer=${encodeURIComponent(peer)}&limit=${PAGE}&offset=${pageParam}`,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (page) =>
+      page.offset + page.items.length < page.total
+        ? page.offset + PAGE
+        : undefined,
+    retry,
+  });
+export const useRelations = () =>
   useQuery({
     queryKey: ["relations"],
     queryFn: () => request<{ items: Relation[] }>("/v1/relationships"),
-    enabled,
+    retry,
   });
-export const useSettings = (enabled: boolean) =>
+export const useSettings = () =>
   useQuery({
     queryKey: ["settings"],
     queryFn: () => request<Settings>("/v1/settings"),
-    enabled,
+    retry,
   });

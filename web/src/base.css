@@ -1,0 +1,54 @@
+/* Shared by the landing page and the app: Silicon UI's tokens, then what Silicon Accounts adds to them. */
+@import "@teamofsilicons/silicon-ui/styles.css";
+
+/* Allo (SIL OFL 1.1, /fonts/allo-OFL.txt), cut to the weights, roundness and letters the site draws. */
+@font-face {
+  font-family: "Allo";
+  src: url("./assets/allo-latin.woff2") format("woff2");
+  font-weight: 400 600;
+  font-display: swap;
+  unicode-range: U+0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A, U+20AC, U+2122, U+2190-2193, U+2212, U+2215;
+}
+@font-face {
+  font-family: "Allo";
+  src: url("./assets/allo-latin-ext.woff2") format("woff2");
+  font-weight: 400 600;
+  font-display: swap;
+  unicode-range: U+100-130, U+132-151, U+154-24F, U+1E00-1EFF, U+20AB, U+20B4, U+20B9, U+20BD;
+}
+
+:root {
+  --font-body: "Allo", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: var(--font-body);
+  --focus-ring: var(--accent-subtle);
+  --field-text-size: var(--text-base);
+  --field-hint-size: var(--text-xs);
+  --coral: #ff8f7a;
+  --page-narrow: 896px;
+  --gutter: clamp(16px, 4vw, 32px);
+}
+
+/* The outlined button's edge is ink at 16%, as on Accounts. */
+[data-variant="secondary"] { --border: color-mix(in oklab, var(--foreground) 16%, transparent); }
+
+*, *::before, *::after { box-sizing: border-box; }
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: var(--background);
+}
+body {
+  min-height: 100dvh;
+  margin: 0;
+  color: var(--foreground);
+  font: var(--body);
+  letter-spacing: var(--body-tracking);
+}
+:where(h1, h2, h3, p, dl, dd, ul) { margin: 0; padding: 0; }
+:where(p) { text-wrap: pretty; }
+:where(img, svg) { display: block; max-width: 100%; }
+:where(input, button, textarea) { color: inherit; font: inherit; letter-spacing: inherit; }
+:where(code) { font-family: var(--font-mono); font-size: .93em; letter-spacing: 0; }
+::selection { background: var(--foreground); color: var(--background); }

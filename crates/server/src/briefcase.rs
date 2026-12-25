@@ -1,4 +1,4 @@
-//! Checks one sender against the saved contacts of a restricted Briefcase recipient.
+//! Pair-bound admission checks against one recipient’s saved contacts.
 use super::{App, Error, Result};
 use axum::{Json, extract::State, http::HeaderMap};
 use serde::Deserialize;
@@ -17,6 +17,24 @@ pub(crate) async fn share_check(
     headers: HeaderMap,
     Json(pair): Json<ShareCheck>,
 ) -> Result<Json<Value>> {
+    saved_sender(&app, &headers, &pair, "briefcase", "briefcase.share.check").await
+}
+
+pub(crate) async fn dm_check(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(pair): Json<ShareCheck>,
+) -> Result<Json<Value>> {
+    saved_sender(&app, &headers, &pair, "dm", "dm.contact.check").await
+}
+
+async fn saved_sender(
+    app: &App,
+    headers: &HeaderMap,
+    pair: &ShareCheck,
+    issuer: &str,
+    scope: &str,
+) -> Result<Json<Value>> {
     let token = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
@@ -26,7 +44,7 @@ pub(crate) async fn share_check(
             Error::new(
                 401,
                 "proof_required",
-                "Use a Briefcase App verification proof.",
+                "Use an App verification proof for this contact check.",
             )
         })?;
     let recipient = account_uuid(&pair.recipient)?;
@@ -35,9 +53,9 @@ pub(crate) async fn share_check(
     let valid = verification.valid().is_some_and(|p| {
         p.kind == ProofKind::AppVerification
             && p.user.is_none()
-            && p.issuing_app.app_id == "briefcase"
+            && p.issuing_app.app_id == issuer
             && p.receiving_app.app_id == app.config.app_id
-            && p.scopes.iter().any(|s| s == "briefcase.share.check")
+            && p.scopes.iter().any(|s| s == scope)
             && p.scopes.contains(&format!("recipient:{recipient}"))
             && p.scopes.contains(&format!("sender:{sender}"))
     });
@@ -45,7 +63,7 @@ pub(crate) async fn share_check(
         return Err(Error::new(
             403,
             "share_check_denied",
-            "This proof does not authorize this Briefcase share check.",
+            "This proof does not authorize this contact check.",
         ));
     }
     let saved: bool =

@@ -58,12 +58,22 @@ pub async fn check_origin(
     Ok(next.run(req).await)
 }
 pub async fn security_headers(req: Request, next: Next) -> Response {
+    let asset = req.uri().path().starts_with("/assets/");
     let mut response = next.run(req).await;
+    // Built files carry a hash of their content in their name, so a browser never asks for one twice.
+    let cache = if asset && response.status().as_u16() < 400 {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    response
+        .headers_mut()
+        .entry("cache-control")
+        .or_insert(HeaderValue::from_static(cache));
     for (name, value) in [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
-        ("cache-control", "no-store"),
         // Code and data load only from this origin; account pictures may be remote.
         // Inline styles stay allowed because the dialog components inject them.
         (
@@ -88,6 +98,10 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
             let (k, v) = part.trim().split_once('=')?;
             (k == name).then(|| v.to_owned())
         })
+}
+/// Whether to serve the app or the landing page. Not a check: the API verifies the session itself.
+pub fn has_session(headers: &HeaderMap) -> bool {
+    cookie(headers, "sc_session").is_some_and(|token| !token.is_empty())
 }
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers
@@ -129,15 +143,19 @@ pub fn public_profile(profile: &Value) -> Value {
     }
     Value::Object(result)
 }
+/// Every request passes through here, so an unchanged identity is written at most every 30 seconds.
 pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     let uuid = string(profile, "uuid")?;
     let id = string(profile, "id")?;
     let tz = profile["timezone"].as_str().unwrap_or("UTC");
     sqlx::query(
-        "INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) \
+        "WITH saved AS (INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) \
          VALUES($1,$2,$3,$4,$5) \
          ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,updated_at=$5,\
-         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END",
+         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END \
+         WHERE identities.updated_at<$5-30 OR identities.public_id<>$2 OR identities.profile<>$3 \
+         OR ($6 AND identities.timezone<>$4)) \
+         INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING",
     )
     .bind(uuid)
     .bind(id)
@@ -147,15 +165,17 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     .bind(profile.get("timezone").is_some())
     .execute(&app.db)
     .await?;
-    sqlx::query("INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING")
-        .bind(uuid)
-        .execute(&app.db)
-        .await?;
     Ok(())
 }
 /// Bind live access and userinfo to the same permanent owner before writing any profile data.
 pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
-    let live = app.app().introspect(access_token).await?;
+    // Asked together to save a round trip, but nothing is read from userinfo until the token checks out.
+    let accounts = app.app();
+    let (live, info) = tokio::join!(
+        accounts.introspect(access_token),
+        accounts.userinfo(access_token)
+    );
+    let live = live?;
     if !live.active
         || live.token_type.as_deref() != Some("access_token")
         || live.client_id.as_deref() != Some(&app.config.app_id)
@@ -163,7 +183,7 @@ pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
     {
         return Err(invalid_access());
     }
-    let info = app.app().userinfo(access_token).await?;
+    let info = info?;
     if live.sub.as_deref() != Some(info.account.uuid.as_str()) {
         return Err(invalid_access());
     }
@@ -374,7 +394,10 @@ async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
     }
     Ok(())
 }
-async fn start(State(app): State<App>) -> Result<Response> {
+async fn start(
+    State(app): State<App>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response> {
     let state = random();
     let verifier = random();
     let token = random();
@@ -407,6 +430,9 @@ async fn start(State(app): State<App>) -> Result<Response> {
         ),
         ("code_challenge_method", "S256"),
     ]);
+    if q.get("intent").is_some_and(|intent| intent == "signup") {
+        url.query_pairs_mut().append_pair("intent", "signup");
+    }
     let mut r = Redirect::to(url.as_str()).into_response();
     r.headers_mut().insert(
         "set-cookie",
@@ -496,11 +522,22 @@ async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Val
         json!({"session_token":token,"account":value["account"]}),
     ))
 }
-pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
-    let a = actor(&app, &h, "contacts.read").await?;
-    Ok(Json(
-        json!({"account":a.profile,"app_id":app.config.app_id}),
-    ))
+pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+    match actor(&app, &h, "contacts.read").await {
+        Ok(a) => Ok(Json(json!({"account":a.profile,"app_id":app.config.app_id})).into_response()),
+        // A browser whose session has ended gets the landing page again once its cookie is gone.
+        Err(e) if e.status == 401 && !h.contains_key("authorization") && has_session(&h) => {
+            let mut r = e.into_response();
+            r.headers_mut().insert(
+                "set-cookie",
+                set_cookie(&app, "sc_session", "", 0)
+                    .parse()
+                    .map_err(|_| internal())?,
+            );
+            Ok(r)
+        }
+        Err(e) => Err(e),
+    }
 }
 pub async fn subscribe(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let access = bearer(&h).ok_or_else(invalid_access)?;

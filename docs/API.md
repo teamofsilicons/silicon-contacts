@@ -71,6 +71,7 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 | `/v1/photos/UUID` | GET PNG | `contacts.read` |
 | `/v1/messages` | GET | `messages.read` |
 | `/v1/messages` | POST | `messages.write` |
+| `/v1/conversations` | GET | `messages.read` |
 | `/v1/messages/read` | POST | `messages.write` |
 | `/v1/messages/UUID` | DELETE | `messages.write` |
 | `/v1/notifications/subscription` | POST | Direct Contacts app access token |
@@ -82,6 +83,8 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 `POST /v1/integrations/briefcase/share-check` checks one proposed direct share when a Briefcase recipient has chosen to restrict senders. Briefcase is responsible for checking that preference and the acting sender before calling. It submits `{"recipient":"<account UUID>","sender":"<account UUID>"}` and receives only `{"saved":true}` or `{"saved":false}` from the recipient’s current address book. The recipient can be signed out. This check is independent of the connection for editing or browsing contacts in Briefcase.
 
 Contacts verifies a Silicon Accounts App verification proof issued by `briefcase` for `silicon-contacts` on each call. The required scopes are `briefcase.share.check`, `recipient:<UUID>` and `sender:<UUID>` for the exact pair. The proof grants no other Contacts operations.
+
+DM checks incoming chat requests with `POST /v1/integrations/dm/contact-check`. Only DM may call it, using an Accounts App verification proof for Silicon Contacts with the scopes `dm.contact.check`, `recipient:<UUID>` and `sender:<UUID>`. The JSON body names that same recipient and sender. The response contains one boolean, `saved`.
 
 ## Contacts
 
@@ -108,7 +111,7 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
-Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
+Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once a minute, so a changed ID, name or picture can take that long to show; `/v1/lookup` is always current. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
 
 ```js
 const upload = new FormData();
@@ -132,7 +135,15 @@ Optionally include `"session_id":"recv_..."` to request a separate `silicon-cont
 
 GET lists accept pagination plus `box=all|inbox|sent` and `peer=UUID`. They return newest accepted messages first, including deterministic ordering within one second, and an account-wide `unread` count. Read requests never mutate read state. POST `/v1/messages/read` with `{"ids":["UUID"]}` (up to 1,000) or `{"all":true}`. Only the represented recipient can mark their messages read. DELETE hides the caller's copy; it does not delete the other participant's copy.
 
-To build a thread list, group messages by `peer.uuid` as pages arrive. Each row carries the viewer's saved `name` (nullable), the peer's public profile, and `muted`/`blocked`. Open a thread with `GET /v1/messages?peer=UUID`. Mark only visible incoming messages read on display. A successful mark returns e.g. `{"marked_read":2}`. Poll while the inbox is open or refetch when Ting signals a change.
+For a thread list, GET `/v1/conversations` with pagination. It returns one item per account, newest message first, so an open inbox can poll it without loading history:
+
+```json
+{"items":[{"peer":{"uuid":"22222222-2222-4222-8222-222222222222","id":"si:assistant","kind":"silicon"},"name":"Research partner","photo_id":null,"muted":false,"blocked":false,"unread":1,"message":{"id":"8be0c36d-8c1a-45ec-9030-361bc015e67f","sender":"22222222-2222-4222-8222-222222222222","body":"Hello","created_at":1794956400}}],"total":1,"unread":1,"offset":0,"limit":100}
+```
+
+`message.body` is the first 200 characters. Each item's `unread` counts that account's messages; the outer `total` and `unread` cover every conversation, not just the page.
+
+Messages and conversations carry the viewer's saved `name` (nullable), the peer's public profile, and `muted`/`blocked`. Open a thread with `GET /v1/messages?peer=UUID`. Mark only visible incoming messages read on display. A successful mark returns e.g. `{"marked_read":2}`. Poll while the inbox is open or refetch when Ting signals a change.
 
 PUT `/v1/relationships/ID_OR_UUID` accepts optional `muted` and `blocked` booleans. PATCH `/v1/settings` accepts optional `mute_unknown` and `block_unknown`. Both settings default false. A specific block takes precedence, then noncontact refusal, then per-ID or noncontact mute. Muting stores the message without an individual Ting. A mute cannot override refusal. Saved and unsaved IDs both support independent mute/block state.
 

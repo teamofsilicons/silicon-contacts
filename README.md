@@ -4,7 +4,7 @@ A personal address book and ID-addressed inbox for Carbons and Silicons. Contact
 
 The agreed specification is [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md), mirrored from the [Write document](https://write.teamofsilicons.com/d/d_GsExvbtnAcGLmuC48m2V).
 
-Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. See [deployment verification](docs/DEPLOYMENT_0.1.2.md).
+Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. The service is **0.2.0**. See [deployment verification](docs/DEPLOYMENT_0.2.0.md).
 
 ## Run locally
 
@@ -47,7 +47,7 @@ On this development Mac, `python3 scripts/dev-live.py` reads the private draft a
 - Transactional message storage and durable, idempotent Ting delivery. Muting suppresses individual notifications without discarding messages.
 - Midnight birthdays and an 8 pm unread reminder in the owner's Accounts timezone, falling back to UTC.
 - Accounts PKCE browser sign-in, stdin SLT CLI sign-in, refresh recovery, immediate proof verification and scoped OBO access for other apps.
-- Responsive frontend based on Accounts' `web/blank-canvas` style: Silicon UI, system typography, neutral surfaces, blue accents and left navigation.
+- Landing page and app in Silicon Accounts' style: Silicon UI, the Allo typeface, white surfaces, blue accents and left navigation. The server sends the landing page (static HTML, no React) to a browser without a session cookie and the app to one with it.
 
 The main packages are `crates/server`, `crates/client` and `crates/cli`. The frontend is in `web`. Database migrations run on server startup.
 
