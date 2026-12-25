@@ -1,0 +1,135 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  # A new push to a pull request stops its older run. Every run on main gets its own group, so none is stopped.
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: Formatting and Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+  rust:
+    name: Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: contacts
+          POSTGRES_DB: contacts_scheduler_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5468:5432']
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - uses: Swatinem/rust-cache@v2
+      # One at a time: two tests share this database and one of them empties it.
+      - run: cargo test --locked --workspace -- --test-threads=1
+        env:
+          CONTACTS_TEST_DATABASE_URL: postgres://contacts@127.0.0.1:5468/contacts_scheduler_test
+  website:
+    name: Website build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '10.33.0'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.21.0'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+  e2e:
+    name: End-to-end tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: contacts
+          POSTGRES_DB: contacts
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5468:5432']
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '10.33.0'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.21.0'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the website
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build the API and the CLI
+        run: cargo build --locked --workspace
+      - name: Start the stand-ins and the API
+        run: |
+          # Stops at once if the program has ended, and after 30 seconds if it never answers.
+          wait_for() {
+            for _ in $(seq 30); do
+              kill -0 "$1" || return 1
+              if curl -fsS -m 5 -o /dev/null "$2"; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          python3 tests/services.py > "$RUNNER_TEMP/services.log" 2>&1 &
+          wait_for $! http://127.0.0.1:8797/test/state
+          scripts/dev-test.sh > "$RUNNER_TEMP/api.log" 2>&1 &
+          wait_for $! http://127.0.0.1:8798/health
+      - name: Run the end-to-end tests
+        run: python3 tests/api_e2e.py
+      - name: Show the logs of the stand-ins and the API
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP"/services.log "$RUNNER_TEMP"/api.log
+  # The one check to require on main. It also runs, and fails, when another job failed or was cancelled.
+  tests:
+    name: Tests
+    if: always()
+    needs: [lint, rust, website, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every other job must have passed
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          echo "$JOBS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$JOBS" | jq -e 'all(.result == "success")'
