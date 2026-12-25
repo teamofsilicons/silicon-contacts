@@ -5,7 +5,10 @@ use axum::{
 };
 use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, Transaction, postgres::PgRow};
+use std::collections::{HashMap, HashSet};
+/// How long a listed name and picture stand before Accounts is asked again.
+const PROFILE_SECONDS: i64 = 60;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/v1/lookup", get(lookup))
@@ -18,6 +21,7 @@ pub fn routes() -> Router<App> {
         .route("/v1/relationships/{id}", put(relationship))
         .route("/v1/settings", get(settings).patch(set_settings))
         .route("/v1/messages", get(messages).post(send))
+        .route("/v1/conversations", get(conversations))
         .route("/v1/messages/read", post(read))
         .route("/v1/messages/{id}", axum::routing::delete(delete_message))
         .route("/v1/photos", post(upload_photo))
@@ -27,7 +31,7 @@ pub fn routes() -> Router<App> {
 // Macros keep every statement a compile-time literal; no SQL is assembled at run time.
 macro_rules! contact_select {
     () => {
-        "SELECT c.*,i.profile,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked \
+        "SELECT c.*,i.profile,i.updated_at refreshed_at,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked \
          FROM contacts c JOIN identities i ON i.uuid=c.peer \
          LEFT JOIN relationships r ON r.owner=c.owner AND r.peer=c.peer WHERE "
     };
@@ -52,6 +56,13 @@ macro_rules! message_filter {
             message_peer!(),
             ")=$3)"
         )
+    };
+}
+macro_rules! own_messages {
+    () => {
+        "WITH own AS (SELECT id,position,CASE WHEN sender=$1 THEN recipient ELSE sender END peer,\
+         recipient=$1 AND read_at IS NULL unread FROM messages \
+         WHERE (recipient=$1 AND NOT recipient_deleted) OR (sender=$1 AND NOT sender_deleted)) "
     };
 }
 #[derive(Deserialize, Default)]
@@ -94,7 +105,33 @@ async fn lookup(
     ))
 }
 
-fn contact_json(r: &sqlx::postgres::PgRow) -> Value {
+/// Asks Accounts, all at once, about the listed accounts not asked about in the last minute.
+/// One that cannot be refreshed is left out, and keeps its saved profile.
+async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
+    let stale: HashSet<String> = rows
+        .iter()
+        .filter(|r| r.get::<i64, _>("refreshed_at") < now() - PROFILE_SECONDS)
+        .filter_map(|r| Some(r.get::<Value, _>("profile")["uuid"].as_str()?.to_owned()))
+        .collect();
+    let slots = Arc::new(tokio::sync::Semaphore::new(16));
+    let mut lookups = tokio::task::JoinSet::new();
+    for uuid in stale {
+        let (app, slots) = (app.clone(), slots.clone());
+        lookups.spawn(async move {
+            let _slot = slots.acquire_owned().await.ok()?;
+            Some((uuid.clone(), auth::resolve(&app, &uuid).await.ok()?))
+        });
+    }
+    lookups.join_all().await.into_iter().flatten().collect()
+}
+fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
+    let saved: Value = r.get("profile");
+    saved["uuid"]
+        .as_str()
+        .and_then(|uuid| refreshed.get(uuid).cloned())
+        .unwrap_or(saved)
+}
+fn contact_json(r: &PgRow) -> Value {
     json!({
         "uuid": r.get::<String, _>("peer"),
         "account": r.get::<Value, _>("profile"),
@@ -144,14 +181,15 @@ async fn contacts(
     .bind(trust)
     .fetch_one(&app.db)
     .await?;
-    let mut items = Vec::new();
-    for row in rows {
-        let mut v = contact_json(&row);
-        if let Ok(current) = auth::resolve(&app, string(&v, "uuid")?).await {
-            v["account"] = current;
-        }
-        items.push(v)
-    }
+    let current = refreshed(&app, &rows).await;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut v = contact_json(r);
+            v["account"] = profile(r, &current);
+            v
+        })
+        .collect();
     Ok(Json(
         json!({"items":items,"total":total,"offset":offset,"limit":limit}),
     ))
@@ -637,7 +675,7 @@ async fn messages(
     let (limit, offset) = paging(&q)?;
     let mailbox = q.box_.as_deref().unwrap_or("all");
     let rows = sqlx::query(concat!(
-        "SELECT m.*,i.profile,c.name,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked \
+        "SELECT m.*,i.profile,i.updated_at refreshed_at,c.name,COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked \
          FROM messages m JOIN identities i ON i.uuid=",
         message_peer!(),
         " LEFT JOIN contacts c ON c.owner=$1 AND c.peer=i.uuid \
@@ -668,7 +706,8 @@ async fn messages(
     .bind(&a.uuid)
     .fetch_one(&app.db)
     .await?;
-    let mut items: Vec<Value> = rows
+    let current = refreshed(&app, &rows).await;
+    let items: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({
@@ -678,28 +717,76 @@ async fn messages(
                 "body": r.get::<String, _>("body"),
                 "created_at": r.get::<i64, _>("created_at"),
                 "read_at": r.get::<Option<i64>, _>("read_at"),
-                "peer": r.get::<Value, _>("profile"),
+                "peer": profile(r, &current),
                 "name": r.get::<Option<String>, _>("name"),
                 "muted": r.get::<bool, _>("muted"),
                 "blocked": r.get::<bool, _>("blocked"),
             })
         })
         .collect();
-    let mut current = std::collections::HashMap::new();
-    for item in &mut items {
-        let uuid = item["peer"]["uuid"].as_str().unwrap_or("").to_owned();
-        if !current.contains_key(&uuid)
-            && let Ok(profile) = auth::resolve(&app, &uuid).await
-        {
-            current.insert(uuid.clone(), profile);
-        }
-        if let Some(profile) = current.get(&uuid) {
-            item["peer"] = profile.clone();
-        }
-    }
     Ok(Json(
         json!({"items":items,"total":total,"unread":unread,"offset":offset,"limit":limit}),
     ))
+}
+/// The inbox: each account's latest message and unread count, without the history behind them.
+async fn conversations(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<List>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "messages.read").await?;
+    let (limit, offset) = paging(&q)?;
+    let rows = sqlx::query(concat!(
+        own_messages!(),
+        "SELECT l.unread,m.id,m.sender,left(m.body,200) body,m.created_at,\
+         i.profile,i.updated_at refreshed_at,c.name,c.photo_id,\
+         COALESCE(r.muted,false) muted,COALESCE(r.blocked,false) blocked \
+         FROM (SELECT peer,count(*) FILTER (WHERE unread) unread,\
+         (array_agg(id ORDER BY position DESC))[1] id FROM own GROUP BY peer) l \
+         JOIN messages m ON m.id=l.id JOIN identities i ON i.uuid=l.peer \
+         LEFT JOIN contacts c ON c.owner=$1 AND c.peer=l.peer \
+         LEFT JOIN relationships r ON r.owner=$1 AND r.peer=l.peer \
+         ORDER BY m.position DESC LIMIT $2 OFFSET $3"
+    ))
+    .bind(&a.uuid)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&app.db)
+    .await?;
+    let counts = sqlx::query(concat!(
+        own_messages!(),
+        "SELECT count(DISTINCT peer) total,count(*) FILTER (WHERE unread) unread FROM own"
+    ))
+    .bind(&a.uuid)
+    .fetch_one(&app.db)
+    .await?;
+    let current = refreshed(&app, &rows).await;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "peer": profile(r, &current),
+                "name": r.get::<Option<String>, _>("name"),
+                "photo_id": r.get::<Option<String>, _>("photo_id"),
+                "muted": r.get::<bool, _>("muted"),
+                "blocked": r.get::<bool, _>("blocked"),
+                "unread": r.get::<i64, _>("unread"),
+                "message": {
+                    "id": r.get::<String, _>("id"),
+                    "sender": r.get::<String, _>("sender"),
+                    "body": r.get::<String, _>("body"),
+                    "created_at": r.get::<i64, _>("created_at"),
+                },
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "items": items,
+        "total": counts.get::<i64, _>("total"),
+        "unread": counts.get::<i64, _>("unread"),
+        "offset": offset,
+        "limit": limit,
+    })))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -815,5 +902,14 @@ async fn photo(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
         .fetch_optional(&app.db)
         .await?
         .ok_or_else(|| Error::new(404, "photo_not_found", "Photo not found."))?;
-    Ok(([("content-type", "image/png")], bytes).into_response())
+    // A photo's ID never gets another picture, so its owner's browser keeps it for a day.
+    Ok((
+        [
+            ("content-type", "image/png"),
+            ("cache-control", "private, max-age=86400, immutable"),
+            ("vary", "cookie, authorization"),
+        ],
+        bytes,
+    )
+        .into_response())
 }

@@ -21,6 +21,16 @@ def call(path,token=None,method='GET',body=None,key=None,origin=None,proof=False
   except ValueError:v={'raw':raw.decode()}
   return e.code,v
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+ def http_error_303(self,req,fp,code,msg,headers):return fp
+
+def page(path,cookie=None):
+ """A browser's plain GET: status, headers and text."""
+ r=urllib.request.Request(BASE+path,headers={'Cookie':'sc_session='+cookie} if cookie else {})
+ try:
+  with urllib.request.urlopen(r,timeout=20) as f:return f.status,f.headers,f.read().decode()
+ except urllib.error.HTTPError as e:return e.code,e.headers,e.read().decode()
+
 def ok(*a,**kw):
  status,v=call(*a,**kw);assert status<300,(status,v);return v
 
@@ -48,10 +58,20 @@ def main():
  check(ok('/health')['ok'],'readiness checks the database')
  check(call('/v1/no-such-endpoint')[0]==404,'unknown API routes return a JSON 404')
  check(call('/v1/contacts')[0]==401,'anonymous address-book access refused')
- with urllib.request.urlopen(BASE+'/inbox',timeout=20) as page:check(page.status==200 and "default-src 'self'" in page.headers.get('content-security-policy',''),'deep links serve the app under a content security policy')
+ status,headers,landing=page('/inbox')
+ check(status==200 and "default-src 'self'" in headers.get('content-security-policy','') and 'One address book' in landing,'signed-out deep links serve the landing page under a content security policy')
  tokens={who:ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_'+who})['session_token'] for who in ['alice','bob','eve']}
  a,b,e=tokens['alice'],tokens['bob'],tokens['eve']
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'SLT sign-in uses stable Accounts UUID')
+ status,headers,app=page('/inbox',a)
+ check(status==200 and headers['cache-control']=='no-store' and 'id="root"' in app,'a browser with a session gets the app, never cached')
+ script=next(part.split('"')[0] for part in app.split('src="')[1:])
+ check(page(script)[1]['cache-control']=='public, max-age=31536000, immutable','built files are cached for good')
+ status,headers,_=page('/assets/index-from-an-earlier-release.js')
+ check(status==404 and headers['cache-control']=='no-store','a missing built file is a 404, never a cached page')
+ status,headers,_=page('/v1/me','ended-session')
+ check(status==401 and headers['set-cookie'].startswith('sc_session=;') and 'set-cookie' not in page('/v1/me',a)[1],'an ended browser session loses its cookie and an active one keeps it')
+ with urllib.request.build_opener(NoRedirect).open(BASE+'/auth/start?intent=signup') as r:check('intent=signup' in r.headers['location'],'Create an account opens the sign-up pages')
  check(ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_alice'})['session_token']==a,'lost SLT response recovers same local session')
  check(ok('/v1/settings',a)=={'mute_unknown':False,'block_unknown':False,'timezone':'Asia/Kolkata'},'both non-contact settings default off; Accounts timezone used')
  check(ok('/v1/settings',e)['timezone']=='UTC','optional timezone falls back to UTC')
@@ -126,6 +146,14 @@ def main():
  check(ok('/v1/messages',a)['unread']==2,'third party cannot mark another inbox as read')
  ok('/v1/messages/read',a,'POST',{'ids':[m['id']]})
  check(ok('/v1/messages',a)['unread']==1,'explicit single-message read changes recipient only')
+ check(send(e,'c:alice','Hello from Eve')[0]==200,'a second sender starts another conversation')
+ threads=ok('/v1/conversations',a)
+ check([(t['peer']['uuid'],t['name'],t['unread'],t['message']['body']) for t in threads['items']]==[(EVE,None,1,'Hello from Eve'),(BOB,'Bobby',1,'One message, five retries')] and (threads['total'],threads['unread'])==(2,2),'conversations carry the latest message and unread count per account')
+ check([t['peer']['uuid'] for t in ok('/v1/conversations?limit=1&offset=1',a)['items']]==[BOB],'conversation pagination returns the requested page')
+ check(ok('/v1/conversations',b)['unread']==0 and ok('/v1/conversations',b)['items'][0]['message']['sender']==BOB,'a sender sees their own latest message and no unread count')
+ check(call('/v1/conversations')[0]==401,'anonymous conversation access refused')
+ ok('/v1/messages/'+threads['items'][0]['message']['id'],a,'DELETE')
+ check([t['peer']['uuid'] for t in ok('/v1/conversations',a)['items']]==[BOB],'deleting the last message of a conversation removes it')
  ok('/v1/messages/read',a,'POST',{'all':True})
  check(ok('/v1/messages',a)['unread']==0,'mark all as read clears unread count')
  eventually(lambda:len(ok('/test/events',base=FIXTURE))>=2,'messages handed off to Ting')
@@ -174,7 +202,11 @@ def main():
  wrong=ok('/test/proof',method='POST',body={'who':'alice','receiving_app':'wrong-app','scopes':['contacts.read']},base=FIXTURE)['token']
  check(call('/v1/contacts',wrong,proof=True)[0]==403,'proof for another app is rejected')
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:bobby'}},base=FIXTURE)
+ db("UPDATE identities SET updated_at=updated_at-120 WHERE uuid='"+BOB+"'")
  check(ok('/v1/contacts',a)['items'][0]['account']['id']=='si:bobby','renamed account keeps contact UUID and gets current ID')
+ ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:unasked'}},base=FIXTURE)
+ check(ok('/v1/contacts',a)['items'][0]['account']['id']=='si:bobby' and ok('/v1/messages',a)['items'][0]['peer']['id']=='si:bobby','lists do not ask Accounts about the same account again within a minute')
+ ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:bobby'}},base=FIXTURE)
  check(ok('/v1/contacts',a)['items'][0]['note']=='My research partner','ID changes preserve custom contact fields')
  ok('/test/ting',method='POST',body={'fail':True},base=FIXTURE)
  status,pending=send(b,'c:alice','Retry after Ting outage')

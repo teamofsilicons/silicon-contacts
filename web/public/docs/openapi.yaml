@@ -286,6 +286,27 @@ paths:
                       notification: { type: string, enum: [pending, muted] }
                       confirmation_session_id: { type: string }
         default: { $ref: '#/components/responses/Error' }
+  /conversations:
+    get:
+      operationId: listConversations
+      summary: List each account's latest message and unread count, newest first
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+      responses:
+        '200':
+          description: One item per account, with totals over every conversation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Page' }
+                  - type: object
+                    required: [items, unread]
+                    properties:
+                      unread: { type: integer, minimum: 0 }
+                      items: { type: array, items: { $ref: '#/components/schemas/Conversation' } }
+        default: { $ref: '#/components/responses/Error' }
   /messages/read:
     post:
       operationId: markMessagesRead
@@ -472,6 +493,24 @@ components:
         body: { type: string }
         created_at: { type: integer }
         read_at: { type: [integer, 'null'] }
+    Conversation:
+      type: object
+      required: [peer, name, photo_id, muted, blocked, unread, message]
+      properties:
+        peer: { $ref: '#/components/schemas/Account' }
+        name: { type: [string, 'null'] }
+        photo_id: { type: [string, 'null'] }
+        muted: { type: boolean }
+        blocked: { type: boolean }
+        unread: { type: integer, minimum: 0 }
+        message:
+          type: object
+          required: [id, sender, body, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            sender: { type: string }
+            body: { type: string, description: First 200 characters }
+            created_at: { type: integer }
     Message:
       allOf:
         - { $ref: '#/components/schemas/MessageFields' }

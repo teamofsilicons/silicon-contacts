@@ -37,7 +37,7 @@ Use the synthetic browser at http://127.0.0.1:8798 after the API suite. Sign in 
 4. Mute and block saved/unsaved IDs; verify retained history, blocked label and 50% opacity. Toggle both noncontact settings, reload, and check persistence.
 5. Remove a saved contact and delete a message's own copy using their confirmation dialogs. Verify the other participant's history remains.
 6. Navigate by keyboard and use the mobile drawer. Inspect contact/editor/conversation/settings layouts for overflow or inaccessible controls.
-7. Sign out and verify the session cannot load private data.
+7. Sign out and verify the landing page replaces the app and the session cannot load private data. Scroll the landing page to its end, open its mobile menu, and check it with reduced motion.
 
 Screenshots and sanitized test logs are saved under the ignored `artifacts/` directory. Browser testing uses the computer-use interface rather than a second browser automation runtime.
 

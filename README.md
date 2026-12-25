@@ -47,7 +47,7 @@ On this development Mac, `python3 scripts/dev-live.py` reads the private draft a
 - Transactional message storage and durable, idempotent Ting delivery. Muting suppresses individual notifications without discarding messages.
 - Midnight birthdays and an 8 pm unread reminder in the owner's Accounts timezone, falling back to UTC.
 - Accounts PKCE browser sign-in, stdin SLT CLI sign-in, refresh recovery, immediate proof verification and scoped OBO access for other apps.
-- Responsive frontend based on Accounts' `web/blank-canvas` style: Silicon UI, system typography, neutral surfaces, blue accents and left navigation.
+- Landing page and app in Silicon Accounts' style: Silicon UI, the Allo typeface, white surfaces, blue accents and left navigation. The server sends the landing page (static HTML, no React) to a browser without a session cookie and the app to one with it.
 
 The main packages are `crates/server`, `crates/client` and `crates/cli`. The frontend is in `web`. Database migrations run on server startup.
 
