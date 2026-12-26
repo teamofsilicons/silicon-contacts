@@ -3,9 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "24.x || 26.x"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8799",
     "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 8799",
     "typecheck": "tsc -b"
   },
   "dependencies": {

@@ -29,22 +29,30 @@ The end-to-end tests run the real command: see [the backend](../server/README.md
 
 | Flag | Environment variable | What it does |
 | --- | --- | --- |
-| `--api-url` | `CONTACTS_URL` | The Contacts server. The default is in `src/main.rs` |
+| `--contacts-backend-url` | `SILICON_CONTACTS_BACKEND_URL` | The Contacts backend |
 | `--home` | `SILICON_HOME` | The folder that holds `.contacts`, instead of your home folder |
 | `--json` | | Prints errors as JSON too |
+
+The backend's address is the first one found of: the flag, the environment variable, the saved setting, the default in [endpoints.rs](../client/src/endpoints.rs). To save it:
+
+```sh
+silicon-contacts config set contacts-backend-url https://backend.contacts.example.com
+silicon-contacts config unset contacts-backend-url
+```
 
 ## Where data is kept
 
 In `.contacts` inside the home folder, readable by its owner only on macOS and Linux:
 
 - `session.json`: the session and the server it belongs to. It is a password: do not share it.
+- `config.json`: the saved setting.
 - `pending-send.json`: a message that has not been confirmed yet.
 
 Contacts and messages are only on the server.
 
 ## Things that surprise people
 
-- A session works only with the server it was made on. For another `--api-url`, sign in again.
+- A session works only with the server it was made on. For another address, sign in again.
 - `messages list` does not mark anything as read. `messages read` does.
-- `settings` are the account's own rules on the server, such as muting unknown senders. They are not settings of this command.
+- `settings` are the account's own rules on the server, such as muting unknown senders. `config` is for this command on this computer.
 - `photos get` does not overwrite an existing file.

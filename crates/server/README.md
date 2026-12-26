@@ -4,7 +4,7 @@ Last updated: 2026-12-26
 
 ## What this is
 
-One program, `contacts-api`. It holds everyone's address book and messages, signs people in, and asks Silicon Ting to notify them. Today it also serves the website from `web/dist`.
+One program, `contacts-api`. It holds everyone's address book and messages, signs people in, and asks Silicon Ting to notify them. It runs at `backend.contacts.teamofsilicons.com` and serves no pages; the [website](../../web/README.md) runs on Vercel.
 
 It is called by the website, the CLI, interfaces that show Contacts to a signed-in person, and other apps such as Briefcase, DM and the developer portal.
 
@@ -14,15 +14,17 @@ The API is described in [openapi.yaml](../../web/public/docs/openapi.yaml), with
 
 `src/main.rs` reads the settings, updates the database, starts the worker and lists the routes. A request then goes through these steps:
 
-1. **Is this caller allowed to try?** `check_origin` in `src/auth.rs` refuses changes that a browser sends from another website.
+1. **Is this caller allowed to try?** `check_origin` in `src/auth.rs` lets only the Contacts website's exact address use the session cookie. Any other site needs an access token of its own.
 2. **Who is it?** `actor` in `src/auth.rs` accepts five kinds of sign-in and turns each into one permanent account ID:
    - the website's cookie
    - a CLI session token (`Bearer`)
    - an Accounts access token issued for Contacts (`Bearer`), used by interfaces
    - a proof that a person let another app act for them (`Proof`)
    - a developer portal sign-in (`Developer`), which reaches the address book only
-3. **Is the sign-in still good?** Every request is checked with Silicon Accounts. Contacts never decides this alone. An expired token is renewed with the saved refresh token.
+3. **Is the sign-in still good?** Every request is checked with Silicon Accounts. Contacts never decides this alone. An expired token is renewed with the saved refresh token. Each session remembers which Accounts issued it, and its tokens go to no other one.
 4. **Do the work.** `src/api.rs` reads or changes the caller's own rows.
+
+**Signing in from a browser** (`start` and `callback` in `src/auth.rs`): the backend sends the browser to the sign-in page that Accounts names, receives it back at `/auth/callback`, sets a cookie for its own address only, and returns the browser to the website.
 
 **Sending a message** (`send` in `src/api.rs`): the recipient's rules are checked first, because blocked and unwanted senders are refused. The message, its notification and the answer are then saved together. The same `Idempotency-Key` always gets the same answer, so a retry never sends twice.
 
@@ -46,7 +48,8 @@ scripts/local-db.sh            # a PostgreSQL just for this, on port 5468
 cargo build --locked --workspace
 python3 tests/services.py      # second terminal: stand-ins for Accounts and Ting
 scripts/dev-test.sh            # third terminal: the backend on port 8798
-python3 tests/api_e2e.py       # fourth terminal: the end-to-end tests
+(cd web && pnpm preview)       # fourth terminal: the built website on port 8799
+python3 tests/api_e2e.py       # fifth terminal: the end-to-end tests
 CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
 ```
 
@@ -61,10 +64,13 @@ All settings are environment variables, read in `src/main.rs`.
 | `DATABASE_URL` | The PostgreSQL database |
 | `CONTACTS_APP_ID`, `CONTACTS_APP_SECRET` | How Contacts identifies itself to Accounts. The second is secret |
 | `CONTACTS_ENCRYPTION_KEY` | Encrypts saved Accounts tokens. Secret |
-| `CONTACTS_PUBLIC_URL` | The address people open. Also decides where sign-in returns to |
+| `SILICON_CONTACTS_URL` | The website: the only site that may use the cookie, and where links in notifications go |
+| `SILICON_CONTACTS_BACKEND_URL` | This backend's own address, where sign-in returns to |
+| `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_TING_BACKEND_URL` | The other two services |
+| `TING_APP_ID` | Ting's app ID |
 | `CONTACTS_BIND` | Where the program listens |
-| `CONTACTS_WEB_DIR` | The built website |
-| `ACCOUNTS_URL`, `TING_URL`, `TING_APP_ID` | The other two services |
+
+Every address has a default, and they are all in [endpoints.rs](../client/src/endpoints.rs). An address must use `https`, except on localhost. The sign-in page and the name of Accounts are read from Accounts itself, so someone with their own Accounts sets only its backend address.
 
 ## Where data is kept
 
@@ -72,6 +78,7 @@ Everything is in PostgreSQL, photos included. The tables are in [migrations](../
 
 ## Things that surprise people
 
+- The website and the backend must be two names of one domain. Otherwise browsers do not send the cookie.
 - Losing `CONTACTS_ENCRYPTION_KEY` signs everybody out. Back it up with the database.
 - Deleting a message hides it from the person who deleted it. The other person keeps their copy.
 - Removing a contact keeps the messages and the mute and block rules.

@@ -11,17 +11,30 @@ use silicon_accounts_client::{ProofVerification, types::ProofKind};
 use std::collections::HashMap;
 /// How long a browser has to finish a sign-in it started.
 pub const SIGN_IN_SECONDS: i64 = 600;
-pub fn routes() -> Router<App> {
+/// Only the Contacts website's exact address may send the session cookie, which `check_origin` also
+/// enforces.
+pub fn website_only(pages: &HeaderValue) -> AllowCredentials {
+    let pages = pages.clone();
+    AllowCredentials::predicate(move |origin, _| origin == pages)
+}
+/// Sign-in happens on this address, so the browser keeps the session cookie for it alone.
+pub fn routes(pages: HeaderValue) -> Router<App> {
+    let website = CorsLayer::new()
+        .allow_credentials(website_only(&pages))
+        .allow_origin(AllowOrigin::list([pages]))
+        .allow_methods([Method::POST])
+        .allow_headers([header::CONTENT_TYPE]);
     Router::new()
         .route("/auth/start", get(start))
         .route("/auth/callback", get(callback))
         .route("/v1/auth/slt", post(slt))
-        .route("/v1/auth/logout", post(logout))
+        .route("/v1/auth/logout", post(logout).layer(website))
 }
+/// Whether browser code from anywhere but the Contacts website sent this.
 fn foreign_origin(app: &App, headers: &HeaderMap) -> bool {
     headers
         .get("origin")
-        .is_some_and(|origin| origin != app.config.public_url.as_str())
+        .is_some_and(|origin| origin != app.config.pages_url.as_str())
 }
 fn invalid_origin() -> Error {
     Error::new(
@@ -52,34 +65,25 @@ pub async fn check_origin(
         return Err(Error::new(
             403,
             "origin_required",
-            "Browser changes require the same origin.",
+            "Browser changes must come from the Contacts website.",
         ));
     }
     Ok(next.run(req).await)
 }
 pub async fn security_headers(req: Request, next: Next) -> Response {
-    let asset = req.uri().path().starts_with("/assets/");
     let mut response = next.run(req).await;
-    // Built files carry a hash of their content in their name, so a browser never asks for one twice.
-    let cache = if asset && response.status().as_u16() < 400 {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
     response
         .headers_mut()
         .entry("cache-control")
-        .or_insert(HeaderValue::from_static(cache));
+        .or_insert(HeaderValue::from_static("no-store"));
     for (name, value) in [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
-        // Code and data load only from this origin; account pictures may be remote.
-        // Inline styles stay allowed because the dialog components inject them.
+        // Nothing here is a page. The website sets its own policy in web/server/site.ts.
         (
             "content-security-policy",
-            "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; \
-             object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         ),
     ] {
         response
@@ -99,10 +103,6 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
             (k == name).then(|| v.to_owned())
         })
 }
-/// Whether to serve the app or the landing page. Not a check: the API verifies the session itself.
-pub fn has_session(headers: &HeaderMap) -> bool {
-    cookie(headers, "sc_session").is_some_and(|token| !token.is_empty())
-}
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers
         .get("authorization")?
@@ -121,7 +121,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
     format!(
         "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{}",
-        if app.config.public_url.starts_with("https://") {
+        if app.config.backend_url.starts_with("https://") {
             "; Secure"
         } else {
             ""
@@ -245,14 +245,17 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
     Ok(v)
 }
 pub async fn tokens(app: &App, session_hash: &str) -> Result<Value> {
+    let issuer = &app.discovery().await?.issuer;
     let mut tx = app.db.begin().await?;
-    let row =
-        sqlx::query("SELECT tokens,expires_at,revoked FROM sessions WHERE hash=$1 FOR UPDATE")
-            .bind(session_hash)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
-    if row.get::<bool, _>("revoked") {
+    let row = sqlx::query(
+        "SELECT tokens,expires_at,revoked,issuer FROM sessions WHERE hash=$1 FOR UPDATE",
+    )
+    .bind(session_hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
+    // Another Accounts must never see the tokens of the one that issued them.
+    if row.get::<bool, _>("revoked") || row.get::<String, _>("issuer") != *issuer {
         return Err(Error::new(
             401,
             "session_expired",
@@ -371,14 +374,15 @@ async fn access_actor(app: &App, access: &str) -> Result<Actor> {
 async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
     let profile = sync_identity(app, string(v, "access_token")?).await?;
     sqlx::query(
-        "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$2,$3,$4,$5) \
-         ON CONFLICT(hash) DO NOTHING",
+        "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at,issuer) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(hash) DO NOTHING",
     )
     .bind(hash(token))
     .bind(string(&profile, "uuid")?)
     .bind(app.seal(v)?)
     .bind(now())
     .bind(expiry(v))
+    .bind(&app.discovery().await?.issuer)
     .execute(&app.db)
     .await?;
     let revoked: bool = sqlx::query_scalar("SELECT revoked FROM sessions WHERE hash=$1")
@@ -410,16 +414,13 @@ async fn start(
     .bind(now())
     .execute(&app.db)
     .await?;
-    let mut url = url::Url::parse(&format!(
-        "{}/authorize",
-        app.config.accounts_url.trim_end_matches('/')
-    ))
-    .map_err(|_| internal())?;
+    let page = &app.discovery().await?.authorization_endpoint;
+    let mut url = url::Url::parse(page).map_err(|_| internal())?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", app.config.app_id.as_str()),
         (
             "redirect_uri",
-            &format!("{}/auth/callback", app.config.public_url),
+            &format!("{}/auth/callback", app.config.backend_url),
         ),
         ("response_type", "code"),
         ("scope", "profile timezone"),
@@ -482,7 +483,7 @@ async fn callback(
             .app()
             .exchange_code_with_key(
                 code,
-                &format!("{}/auth/callback", app.config.public_url),
+                &format!("{}/auth/callback", app.config.backend_url),
                 Some(string(&verifier, "verifier")?),
                 &format!("contacts-code:{}", hash(code)),
             )
@@ -499,7 +500,8 @@ async fn callback(
             .await?;
     }
     tx.commit().await?;
-    let mut r = Redirect::to("/").into_response();
+    // The website cannot see this address's cookie, so it is told that there is one.
+    let mut r = Redirect::to(&format!("{}/api/signed-in", app.config.pages_url)).into_response();
     r.headers_mut().append(
         "set-cookie",
         set_cookie(&app, "sc_session", token, 77_760_000)
@@ -525,8 +527,11 @@ async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Val
 pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     match actor(&app, &h, "contacts.read").await {
         Ok(a) => Ok(Json(json!({"account":a.profile,"app_id":app.config.app_id})).into_response()),
-        // A browser whose session has ended gets the landing page again once its cookie is gone.
-        Err(e) if e.status == 401 && !h.contains_key("authorization") && has_session(&h) => {
+        Err(e)
+            if e.status == 401
+                && !h.contains_key("authorization")
+                && cookie(&h, "sc_session").is_some() =>
+        {
             let mut r = e.into_response();
             r.headers_mut().insert(
                 "set-cookie",

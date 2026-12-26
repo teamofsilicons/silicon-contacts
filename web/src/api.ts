@@ -1,4 +1,10 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+/** The addresses this page was sent with. See `server/endpoints.ts`. */
+export const at = document.getElementById("root")!.dataset as {
+  backend: string;
+  accounts: string;
+  developers: string;
+};
 export type Account = {
   uuid: string;
   id: string;
@@ -71,10 +77,10 @@ export async function request<T>(
   if (body !== undefined && !(body instanceof FormData))
     headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
-  const response = await fetch(path, {
+  const response = await fetch(at.backend + path, {
     method,
     headers,
-    credentials: "same-origin",
+    credentials: "include",
     body:
       body === undefined
         ? undefined

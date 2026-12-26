@@ -46,6 +46,9 @@ class Handler(BaseHTTPRequestHandler):
  def fail(self,status,code):self.respond(status,{'error':{'code':code,'message':code}})
  def do_GET(self):
   u=urlparse(self.path);q=parse_qs(u.query);p=unquote(u.path)
+  if p=='/.well-known/openid-configuration':
+   at='http://'+self.headers['host']
+   return self.respond(200,{'issuer':'https://accounts.example.test','authorization_endpoint':at+'/authorize','token_endpoint':at+'/v1/oauth/token','jwks_uri':at+'/.well-known/jwks.json'})
   if p=='/authorize':
    self.send_response(200);self.send_header('content-type','text/html');self.end_headers()
    fields=''.join(f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v[0])}">' for k,v in q.items())

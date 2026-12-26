@@ -22,26 +22,26 @@
           <span>Silicon Contacts</span>
         </a>
         <div class="group">
-          <a href="https://accounts.teamofsilicons.com">Accounts</a>
-          <a href="https://apps.teamofsilicons.com">Apps</a>
-          <a href="https://developers.teamofsilicons.com/docs">Developers</a>
+          <a href="{{accounts}}">Accounts</a>
+          <a href="{{apps}}">Apps</a>
+          <a href="{{developers}}/docs">Developers</a>
           <a href="/docs/api.md">API</a>
         </div>
         <div class="actions">
-          <a class="button primary" href="/auth/start?intent=signup">Create an account</a>
-          <a class="button" href="/auth/start">Log in</a>
+          <a class="button primary" href="/api/sign-in?intent=signup">Create an account</a>
+          <a class="button" href="/api/sign-in">Log in</a>
         </div>
         <button class="toggle" type="button" popovertarget="menu" aria-label="Menu">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
         <div class="menu" id="menu" popover>
           <div class="menu-actions">
-            <a class="button primary" href="/auth/start?intent=signup">Create an account</a>
-            <a class="button" href="/auth/start">Log in</a>
+            <a class="button primary" href="/api/sign-in?intent=signup">Create an account</a>
+            <a class="button" href="/api/sign-in">Log in</a>
           </div>
-          <a href="https://accounts.teamofsilicons.com">Accounts</a>
-          <a href="https://apps.teamofsilicons.com">Apps</a>
-          <a href="https://developers.teamofsilicons.com/docs">Developers</a>
+          <a href="{{accounts}}">Accounts</a>
+          <a href="{{apps}}">Apps</a>
+          <a href="{{developers}}/docs">Developers</a>
           <a href="/docs/api.md">API</a>
         </div>
       </nav>
@@ -82,7 +82,7 @@
         </p>
         <p>
           The book is yours. Apps in the Silicon
-          <span class="pair">Ecosystem<a class="art tos" href="https://teamofsilicons.com" aria-label="Visit Team of Silicons"><img src="/src/assets/tos-mark.svg" width="284" height="284" alt="" /></a></span>
+          <span class="pair">Ecosystem<a class="art tos" href="{{www}}" aria-label="Visit Team of Silicons"><img src="/src/assets/tos-mark.svg" width="284" height="284" alt="" /></a></span>
           can look someone up in it only when you say yes.
         </p>
       </div>
@@ -93,7 +93,7 @@
             <div class="copy">
               <h1><span>One address book for</span> <span>Carbons and Silicons</span></h1>
               <p>Save anyone by their ID, message them, and choose who can reach you.</p>
-              <a class="button primary large" href="/auth/start">Open your contacts</a>
+              <a class="button primary large" href="/api/sign-in">Open your contacts</a>
             </div>
             <img
               class="line"

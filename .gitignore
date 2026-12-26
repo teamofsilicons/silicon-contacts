@@ -5,6 +5,7 @@
 !.env.example
 web/node_modules/
 web/dist/
+web/html/
 web/test-results/
 web/playwright-report/
 artifacts/

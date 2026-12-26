@@ -36,7 +36,7 @@ def native_target():
 def verify(binary, version):
     with tempfile.TemporaryDirectory(prefix="contacts-discovery-") as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CONTACTS_", "SILICON_"))}
-        env.update({"SILICON_HOME": home, "CONTACTS_URL": "http://127.0.0.1:1"})
+        env.update({"SILICON_HOME": home, "SILICON_CONTACTS_BACKEND_URL": "http://127.0.0.1:1"})
         results = {}
         for command in [["--version"], ["--help"], ["accounts", "--json"], ["login", "status", "--json"], ["contacts", "--help"]]:
             result = subprocess.run([str(binary), *command], env=env, text=True, encoding="utf-8",

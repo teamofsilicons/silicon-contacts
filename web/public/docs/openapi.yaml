@@ -7,7 +7,7 @@ info:
     name: Team of Silicons
     email: hello@teamofsilicons.com
 servers:
-  - url: https://contacts.teamofsilicons.com/v1
+  - url: https://backend.contacts.teamofsilicons.com/v1
 externalDocs:
   description: Interface sign-in, examples, notification delivery and retries
   url: https://contacts.teamofsilicons.com/docs/api.md

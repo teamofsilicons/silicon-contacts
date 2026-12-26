@@ -1,7 +1,10 @@
 """Real HTTP + PostgreSQL + CLI coverage; Accounts/Ting are protocol fixtures."""
-import json,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil
-BASE=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798');FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797')
+import json,urllib.parse,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil
+BASE=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798');FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797');SITE=os.environ.get('CONTACTS_TEST_SITE_URL','http://127.0.0.1:8799')
+# What the service and the site are told their addresses are. A browser resolves them, Python does not.
+PAGES='http://contacts.localhost:8799';BACKEND='http://backend.contacts.localhost:8798'
 ALICE='11111111-1111-4111-8111-111111111111';BOB='22222222-2222-4222-8222-222222222222';EVE='33333333-3333-4333-8333-333333333333'
+CLI=os.environ.get('CARGO_TARGET_DIR','target')+'/debug/silicon-contacts'
 checks=[]
 def check(condition,label):
  assert condition,label
@@ -22,13 +25,14 @@ def call(path,token=None,method='GET',body=None,key=None,origin=None,proof=False
   return e.code,v
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
- def http_error_303(self,req,fp,code,msg,headers):return fp
+ def http_error_302(self,req,fp,code,msg,headers):return fp
+ http_error_303=http_error_302
 
-def page(path,cookie=None):
- """A browser's plain GET: status, headers and text."""
- r=urllib.request.Request(BASE+path,headers={'Cookie':'sc_session='+cookie} if cookie else {})
+def page(path,cookie=None,base=SITE,method='GET',origin=None):
+ """A browser's plain request: status, headers and text."""
+ r=urllib.request.Request(base+path,headers={k:v for k,v in {'Cookie':cookie,'Origin':origin}.items() if v},method=method)
  try:
-  with urllib.request.urlopen(r,timeout=20) as f:return f.status,f.headers,f.read().decode()
+  with urllib.request.build_opener(NoRedirect).open(r,timeout=20) as f:return f.status,f.headers,f.read().decode()
  except urllib.error.HTTPError as e:return e.code,e.headers,e.read().decode()
 
 def ok(*a,**kw):
@@ -59,23 +63,32 @@ def main():
  check(call('/v1/no-such-endpoint')[0]==404,'unknown API routes return a JSON 404')
  check(call('/v1/contacts')[0]==401,'anonymous address-book access refused')
  status,headers,landing=page('/inbox')
- check(status==200 and "default-src 'self'" in headers.get('content-security-policy','') and 'One address book' in landing,'signed-out deep links serve the landing page under a content security policy')
+ check(status==200 and "default-src 'self'; connect-src "+BACKEND+';' in headers.get('content-security-policy','') and 'One address book' in landing,'signed-out deep links serve the landing page under a content security policy')
+ check('{{' not in landing and 'href="https://accounts.teamofsilicons.com"' in landing and 'href="/api/sign-in"' in landing,'the landing page gets its addresses when it is requested')
+ for path,location in [('/api/sign-in',BACKEND+'/auth/start'),('/api/sign-in?intent=signup',BACKEND+'/auth/start?intent=signup'),('/api/sign-in?intent=//evil.example',BACKEND+'/auth/start')]:
+  status,headers,_=page(path);check(status==303 and headers['location']==location,'the site hands sign-in to the backend '+path)
+ status,headers,_=page('/api/signed-in')
+ check(status==303 and headers['location']=='/' and headers['set-cookie'].startswith('sc_signed_in=1; Path=/; HttpOnly; SameSite=Lax') and 'domain' not in headers['set-cookie'].lower(),'the site marks a signed-in browser on its own address only')
+ status,headers,_=page('/api/signed-out')
+ check(status==303 and headers['set-cookie'].startswith('sc_signed_in=;'),'the site forgets a signed-out browser')
+ for path in ['/','/inbox','/docs/api.md','/assets/x.js']:
+  status,headers,body=page(path,base=BASE);check(status==404 and json.loads(body)['error']['code']=='not_found' and headers['cache-control']=='no-store','the backend serves no pages '+path)
  tokens={who:ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_'+who})['session_token'] for who in ['alice','bob','eve']}
  a,b,e=tokens['alice'],tokens['bob'],tokens['eve']
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'SLT sign-in uses stable Accounts UUID')
- status,headers,app=page('/inbox',a)
- check(status==200 and headers['cache-control']=='no-store' and 'id="root"' in app,'a browser with a session gets the app, never cached')
+ status,headers,app=page('/inbox','sc_signed_in=1')
+ check(status==200 and headers['cache-control']=='no-store' and 'id="root" data-backend="'+BACKEND+'"' in app and '{{' not in app,'a signed-in browser gets the app and the backend address, never cached')
  script=next(part.split('"')[0] for part in app.split('src="')[1:])
- check(page(script)[1]['cache-control']=='public, max-age=31536000, immutable','built files are cached for good')
+ check(page(script)[0]==200,'the app loads its built files from the site')
  status,headers,_=page('/assets/index-from-an-earlier-release.js')
  check(status==404 and headers['cache-control']=='no-store','a missing built file is a 404, never a cached page')
- status,headers,_=page('/v1/me','ended-session')
- check(status==401 and headers['set-cookie'].startswith('sc_session=;') and 'set-cookie' not in page('/v1/me',a)[1],'an ended browser session loses its cookie and an active one keeps it')
- with urllib.request.build_opener(NoRedirect).open(BASE+'/auth/start?intent=signup') as r:check('intent=signup' in r.headers['location'],'Create an account opens the sign-up pages')
+ status,headers,_=page('/v1/me','sc_session=ended-session',BASE,origin=PAGES)
+ check(status==401 and headers['set-cookie'].startswith('sc_session=;') and 'set-cookie' not in page('/v1/me','sc_session='+a,BASE,origin=PAGES)[1],'an ended browser session loses its cookie and an active one keeps it')
+ for method,path in [('GET','/v1/me'),('POST','/v1/messages'),('GET','/auth/start'),('GET','/api/other')]:check(page(path,'sc_signed_in=1',method=method)[0]==404,'the site answers no backend call '+method+' '+path)
  check(ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_alice'})['session_token']==a,'lost SLT response recovers same local session')
  check(ok('/v1/settings',a)=={'mute_unknown':False,'block_unknown':False,'timezone':'Asia/Kolkata'},'both non-contact settings default off; Accounts timezone used')
  check(ok('/v1/settings',e)['timezone']=='UTC','optional timezone falls back to UTC')
- check(call('/v1/settings',a,'PATCH',{'block_unknown':True},origin='https://evil.example')[0]==403,'cross-origin browser writes refused')
+ for origin in ['https://evil.example',BACKEND,'http://contacts.localhost']:check(call('/v1/settings',a,'PATCH',{'block_unknown':True},origin=origin)[0]==403,'browser writes from any other address refused '+origin)
  contact={'id':'si:bob','name':'Bobby','note':'My research partner','email':'bob@example.test','phone':'+123456789','trust':255,'birthday_month':2,'birthday_day':29}
  saved=ok('/v1/contacts',a,'POST',contact)
  check(saved['trust']==255 and saved['birthday_year'] is None,'full custom trust and yearless leap-day birthday persist')
@@ -231,8 +244,9 @@ def main():
  check(ok('/v1/messages?limit=1&offset=1',a)['limit']==1,'message pagination returns requested page')
  check(call('/v1/messages?offset=-1',a)[0]==422,'negative pagination rejected')
  with tempfile.TemporaryDirectory() as home:
-  base=['target/debug/silicon-contacts','--home',home,'--api-url',BASE,'--json']
+  base=[CLI,'--home',home,'--contacts-backend-url',BASE,'--json']
   r=subprocess.run(base+['login','--slt-stdin'],input='slt_test_eve',text=True,capture_output=True);check(r.returncode==0,'CLI signs in with stdin SLT')
+  cli_addresses(home)
   r=subprocess.run(base+['login','status'],text=True,capture_output=True);check(r.returncode==0 and json.loads(r.stdout)['authenticated'],'CLI login status verifies the session without credentials')
   r=subprocess.run(base+['photos','upload','tests/avatar.png'],text=True,capture_output=True);check(r.returncode==0,'CLI uploads a real image')
   photo=json.loads(r.stdout)['id']
@@ -258,7 +272,120 @@ def main():
  check(call('/v1/auth/logout',o,'POST',{})[0]==200 and db("SELECT revoked FROM sessions WHERE owner='"+outsider+"'")=='t','sign-out ends the local session even after Accounts has ended its own')
  eventually(lambda:db("SELECT count(*) FROM oauth_flows WHERE state_hash='abandoned'")=='0','abandoned sign-in attempts are purged')
  interface_access(a,b)
+ browser_session(a) # Signs Alice out everywhere, so it comes last.
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def browser_session(session):
+    """The website's browser code uses the session cookie from its own address, and no other site can."""
+    allowed = ["Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"]
+    cookie = "sc_session=" + session
+    status, headers, body = page("/v1/me", cookie, BASE, origin=PAGES)
+    check(
+        status == 200
+        and [headers[h] for h in allowed] == [PAGES, "true"]
+        and json.loads(body)["account"]["uuid"] == ALICE,
+        "the website reads the backend with its session cookie",
+    )
+    status, headers, _ = page("/v1/me", cookie, BASE, origin="https://evil.teamofsilicons.com")
+    check(
+        status == 403 and not headers[allowed[1]],
+        "a sibling address cannot use the session cookie",
+    )
+    for path in ["/v1/settings", "/v1/auth/logout"]:
+        for origin, expected in [(PAGES, "true"), ("https://evil.example", None)]:
+            request = urllib.request.Request(
+                BASE + path,
+                headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+                method="OPTIONS",
+            )
+            with urllib.request.urlopen(request, timeout=20) as r:
+                check(
+                    r.headers[allowed[1]] == expected,
+                    f"only the website may send the cookie {path} {origin}",
+                )
+    # Sign-in as a browser does it, across the website, the backend and Accounts.
+    status, headers, _ = page("/auth/start?intent=signup", base=BASE)
+    login = headers["set-cookie"].split(";")[0]
+    asked = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)
+    check(
+        headers["location"].startswith(FIXTURE + "/authorize?")
+        and asked["intent"] == ["signup"]
+        and asked["redirect_uri"] == [BACKEND + "/auth/callback"],
+        "sign-in opens the page Accounts names and returns to the backend",
+    )
+    query = urllib.parse.urlencode({k: v[0] for k, v in asked.items()} | {"who": "alice"})
+    _, headers, _ = page("/test/authorize?" + query, base=FIXTURE)
+    back = headers["location"]
+    status, headers, _ = page(back.removeprefix(BACKEND), login, BASE)
+    issued = headers["set-cookie"]
+    check(
+        status == 303
+        and headers["location"] == PAGES + "/api/signed-in"
+        and issued.startswith("sc_session=")
+        and "HttpOnly; SameSite=Lax" in issued
+        and "domain" not in issued.lower(),
+        "the session cookie stays on the backend address and the browser returns to the website",
+    )
+    browser = issued.split(";")[0]
+    # Tokens are only ever used with the Accounts that issued them.
+    held = "WHERE hash=encode(sha256('" + browser.removeprefix("sc_session=") + "'),'hex')"
+    check(
+        db("SELECT issuer FROM sessions " + held) == "https://accounts.example.test",
+        "a sign-in remembers which Accounts issued it, by name",
+    )
+    db("UPDATE sessions SET expires_at=0,issuer='https://other.example' " + held)
+    grants = ok("/test/state", base=FIXTURE)["grants"]
+    status, headers, _ = page("/v1/me", browser, BASE, origin=PAGES)
+    check(
+        status == 401 and ok("/test/state", base=FIXTURE)["grants"] == grants,
+        "a sign-in from another Accounts has to be made again and its tokens are not sent",
+    )
+    db("UPDATE sessions SET expires_at=9999999999,issuer='https://accounts.example.test' " + held)
+    status, headers, _ = page("/v1/auth/logout", browser, BASE, "POST", PAGES)
+    check(
+        status == 200 and headers["set-cookie"].startswith("sc_session=;"),
+        "the website can sign out across addresses",
+    )
+    check(page("/v1/me", browser, BASE, origin=PAGES)[0] == 401, "a signed-out browser is out")
+
+
+def cli_addresses(home):
+    """Flag, environment variable, saved setting, default. A session is used only where it was made."""
+    name = "SILICON_CONTACTS_BACKEND_URL"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SILICON_")}
+
+    def cli(*args, **extra):
+        r = subprocess.run(
+            [CLI, "--home", home, "--json", *args],
+            env=env | extra,
+            text=True,
+            capture_output=True,
+        )
+        return json.loads(r.stdout)
+
+    default = "https://backend.contacts.teamofsilicons.com"
+    check(cli("accounts")["backend_url"] == default, "CLI uses the public backend by default")
+    refused = cli("contacts", "list")["error"]["message"]
+    check("no session for this Contacts server" in refused, "CLI keeps a session to its own server")
+    saved = cli("config", "set", "contacts-backend-url", "https://saved.example/")
+    check(
+        saved == {"contacts-backend-url": "https://saved.example"} == cli("config", "get"),
+        "CLI saves its backend address",
+    )
+    flag = ["--contacts-backend-url", "https://flag.example"]
+    seen = [
+        cli("accounts")["backend_url"],
+        cli("accounts", **{name: "https://env.example"})["backend_url"],
+        cli("accounts", *flag, **{name: "https://env.example"})["backend_url"],
+    ]
+    check(
+        seen == ["https://saved.example", "https://env.example", "https://flag.example"],
+        "CLI prefers a flag, then the environment, then the saved address",
+    )
+    refused = cli("config", "set", "contacts-backend-url", "http://plain.example")
+    check("error" in refused, "CLI refuses an address without HTTPS")
+    check(cli("config", "unset", "contacts-backend-url") == {}, "CLI returns to the default address")
+
 
 def interface_access(alice_session, bob_session):
     origin = "https://interface.example"
@@ -291,12 +418,8 @@ def interface_access(alice_session, bob_session):
         ("/docs/api.md", "docs/API.md"),
         ("/docs/openapi.yaml", "web/public/docs/openapi.yaml"),
     ]:
-        with raw(path, "GET", {}) as response, open(source, "rb") as expected:
-            check(
-                response.headers.get("Access-Control-Allow-Origin") == "*"
-                and response.read() == expected.read(),
-                "interface can retrieve the published " + path,
-            )
+        with urllib.request.urlopen(SITE + path) as response, open(source, "rb") as expected:
+            check(response.read() == expected.read(), "the site publishes " + path)
     requested = {
         "Access-Control-Request-Method": "POST",
         "Access-Control-Request-Headers": "authorization,content-type,idempotency-key",
@@ -304,7 +427,7 @@ def interface_access(alice_session, bob_session):
     with raw("/v1/messages", "OPTIONS", requested) as r:
         check(
             r.status < 300
-            and r.headers["Access-Control-Allow-Origin"] == "*"
+            and r.headers["Access-Control-Allow-Origin"] == origin
             and not r.headers.get("Access-Control-Allow-Credentials")
             and "POST" in r.headers["Access-Control-Allow-Methods"]
             and "idempotency-key" in r.headers["Access-Control-Allow-Headers"].lower(),
@@ -341,7 +464,8 @@ def interface_access(alice_session, bob_session):
     ]:
         with raw("/v1/me", "GET", {"Authorization": "Bearer " + bad}) as r:
             check(
-                r.status == 401 and r.headers["Access-Control-Allow-Origin"] == "*",
+                r.status == 401 and r.headers["Access-Control-Allow-Origin"] == origin
+                and not r.headers.get("Access-Control-Allow-Credentials"),
                 "invalid app authority returns a readable 401",
             )
     check(

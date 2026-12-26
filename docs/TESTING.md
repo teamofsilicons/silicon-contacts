@@ -15,7 +15,8 @@ pnpm build
 cd ..
 python3 tests/services.py   # terminal 1
 scripts/dev-test.sh        # terminal 2
-python3 tests/api_e2e.py    # terminal 3
+(cd web && pnpm preview)    # terminal 3
+python3 tests/api_e2e.py    # terminal 4
 CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
@@ -31,7 +32,7 @@ The database-backed scheduler test advances injected time across midnight and 20
 
 ## Browser acceptance
 
-Use the synthetic browser at http://127.0.0.1:8798 after the API suite. Sign in as Alice. Test at desktop width and 390×844:
+Use the synthetic browser at http://contacts.localhost:8799 after the API suite. The pages and the backend (http://backend.contacts.localhost:8798) are two addresses of one site there, as in production, so cookies and cross-origin rules behave the same. Sign in as Alice. Test at desktop width and 390×844:
 
 1. Add and edit a contact by current ID. Set name, note, email, phone, birthday, trust and photo. Reload and inspect persistence.
 2. Use search and all four filters, including a filter with no results.

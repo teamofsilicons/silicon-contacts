@@ -4,7 +4,7 @@ This repository is a locally tested implementation. The draft `silicon-contacts`
 
 ## Runtime
 
-Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-server`, and `web/dist` with the locked pnpm dependencies. Keep the compiled web directory and binary together. Run as a restricted service account with the following environment, obtained from the deployment's secret store or a mode-0600 environment file:
+Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-server`. It serves no pages. Run it as a restricted service account with the following environment, obtained from the deployment's secret store or a mode-0600 environment file:
 
 | Variable | Purpose |
 | --- | --- |
@@ -12,24 +12,38 @@ Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-se
 | `CONTACTS_APP_ID` | `silicon-contacts` |
 | `CONTACTS_APP_SECRET` | Private Accounts app credential |
 | `CONTACTS_ENCRYPTION_KEY` | Stable random 32-byte key, standard base64 |
-| `CONTACTS_PUBLIC_URL` | `https://contacts.teamofsilicons.com` |
+| `SILICON_CONTACTS_URL` | The website. Default `https://contacts.teamofsilicons.com` |
+| `SILICON_CONTACTS_BACKEND_URL` | This service. Default `https://backend.contacts.teamofsilicons.com` |
 | `CONTACTS_BIND` | Loopback listener, e.g. `127.0.0.1:8798` |
-| `CONTACTS_WEB_DIR` | Absolute path to built `web/dist` |
-| `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` |
-| `TING_URL` / `TING_APP_ID` | `https://ting.teamofsilicons.com` / `ting` |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Default `https://backend.accounts.teamofsilicons.com` |
+| `SILICON_TING_BACKEND_URL` / `TING_APP_ID` | Default `https://backend.ting.teamofsilicons.com` / `ting` |
 | `RUST_LOG` | `info` |
 
-Put an HTTPS reverse proxy in front of the single API/frontend listener, for example Caddy:
+An address is a bare `https://` origin; only localhost may use `http`. The defaults are in `crates/client/src/endpoints.rs`. Whoever runs their own Accounts sets only its backend address: the sign-in page and the issuer's name are read from its `/.well-known/openid-configuration`. Each stored sign-in keeps the issuer's name, so the same Accounts can change address, and another one never receives its tokens: those people sign in again.
+
+Put an HTTPS reverse proxy in front of the listener, for example Caddy:
 
 ```caddy
-contacts.teamofsilicons.com {
+backend.contacts.teamofsilicons.com {
     reverse_proxy 127.0.0.1:8798
 }
 ```
 
-Use the exact public origin for Accounts allowed origins and its `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. DNS, HTTPS, server provisioning and public routing remain deployment work; these examples have not been executed on a production host.
+Register the website's exact origin with Accounts as an allowed origin, and the backend's `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. DNS, HTTPS, server provisioning and public routing remain deployment work; these examples have not been executed on a production host.
 
-The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. Every response carries a Content-Security-Policy limiting scripts and data to the Contacts origin (remote HTTPS account pictures and inline styles are allowed); extend it in `auth::security_headers` before adding third-party assets. Abandoned sign-in attempts are deleted after ten minutes. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
+The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. Its responses are never pages and carry a Content-Security-Policy that allows nothing. Abandoned sign-in attempts are deleted after ten minutes. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
+
+## Website
+
+`web` runs on Vercel as its own project, with `web` as the Root Directory and files outside it included, because `api.md` is a link to `docs/API.md`. [vercel.json](https://github.com/teamofsilicons/silicon-contacts/blob/main/web/vercel.json) has the rest. Static files come from `dist`. Every page comes from `api/page.ts`, which sends the app or the landing page, puts in the addresses and sets the Content-Security-Policy; extend that in `web/server/site.ts` before adding third-party assets. Pages are `no-store`, because the cookie decides which one is sent.
+
+| Variable | Default |
+| --- | --- |
+| `SILICON_CONTACTS_URL` | `https://contacts.teamofsilicons.com` |
+| `SILICON_CONTACTS_BACKEND_URL` | `https://backend.contacts.teamofsilicons.com` |
+| `SILICON_ACCOUNTS_URL`, `SILICON_APPS_URL`, `SILICON_DEVELOPERS_URL`, `SILICON_WWW_URL` | Links to the other sites |
+
+They are read when a page is requested, so one build works anywhere; Vercel needs a redeploy after a change. The website holds no secret and never sees a session. The browser calls the backend directly with an HttpOnly cookie that belongs to the backend's address. Both names must be on one domain, such as `contacts.example.com` and `backend.contacts.example.com`, or browsers withhold that cookie. The website keeps only a mark, `sc_signed_in`, to know which page to send.
 
 ## State and recovery
 

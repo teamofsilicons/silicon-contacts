@@ -18,26 +18,27 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use silicon_accounts_client::{AccountsClient, AppClient};
+use silicon_accounts_client::{AccountsClient, AppClient, types::OidcDiscovery};
+use silicon_contacts_client::endpoints;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
-use tower_http::{
-    cors::{Any, CorsLayer},
-    services::{ServeDir, ServeFile},
-};
+use tower_http::cors::{AllowCredentials, AllowOrigin, CorsLayer};
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct App {
     db: PgPool,
     accounts: AccountsClient,
+    discovery: Arc<tokio::sync::OnceCell<OidcDiscovery>>,
     http: reqwest::Client,
     config: Arc<Config>,
 }
 pub struct Config {
     app_id: String,
     app_secret: String,
-    public_url: String,
-    accounts_url: String,
+    /// The website, whose browser code may use the session cookie here.
+    pages_url: String,
+    /// This service.
+    backend_url: String,
     ting_url: String,
     ting_app: String,
     key: Vec<u8>,
@@ -136,6 +137,29 @@ impl App {
         self.accounts
             .as_app(&self.config.app_id, &self.config.app_secret)
     }
+    /// What Accounts says about itself: its name, which outlives any address, and its sign-in page.
+    async fn discovery(&self) -> Result<&OidcDiscovery> {
+        self.discovery
+            .get_or_try_init(|| async {
+                let found = self.accounts.oidc_discovery().await;
+                let found =
+                    found.inspect_err(|e| tracing::warn!(error=%e,"Accounts discovery failed"));
+                found
+                    .ok()
+                    .filter(|found| {
+                        url::Url::parse(&found.authorization_endpoint)
+                            .is_ok_and(|url| endpoints::secure(&url))
+                    })
+                    .ok_or_else(|| {
+                        Error::new(
+                            503,
+                            "accounts_unavailable",
+                            "Silicon Accounts could not complete this request. Please retry.",
+                        )
+                    })
+            })
+            .await
+    }
     fn seal(&self, v: &Value) -> Result<String> {
         let mut nonce = [0u8; 12];
         OsRng.fill_bytes(&mut nonce);
@@ -174,11 +198,9 @@ async fn main() -> anyhow::Result<()> {
     let cfg = Config {
         app_id: env("CONTACTS_APP_ID", "silicon-contacts"),
         app_secret: std::env::var("CONTACTS_APP_SECRET")?,
-        public_url: env("CONTACTS_PUBLIC_URL", "http://localhost:8799")
-            .trim_end_matches('/')
-            .into(),
-        accounts_url: env("ACCOUNTS_URL", "https://accounts.teamofsilicons.com"),
-        ting_url: env("TING_URL", "https://ting.teamofsilicons.com"),
+        pages_url: endpoints::CONTACTS.read()?,
+        backend_url: endpoints::CONTACTS_BACKEND.read()?,
+        ting_url: endpoints::TING_BACKEND.read()?,
         ting_app: env("TING_APP_ID", "ting"),
         key,
     };
@@ -188,7 +210,8 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!("../../migrations").run(&db).await?;
     let app = App {
-        accounts: AccountsClient::new(&cfg.accounts_url)?,
+        accounts: AccountsClient::new(endpoints::ACCOUNTS_BACKEND.read()?)?,
+        discovery: Arc::default(),
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()?,
@@ -196,18 +219,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(cfg),
     };
     tokio::spawn(worker::run(app.clone()));
-    let web = env("CONTACTS_WEB_DIR", "web/dist");
-    let documentation = Router::new()
-        .route_service("/docs/api.md", ServeFile::new(format!("{web}/docs/api.md")))
-        .route_service(
-            "/docs/openapi.yaml",
-            ServeFile::new(format!("{web}/docs/openapi.yaml")),
-        )
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD]),
-        );
+    let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()
         .route("/v1/me", get(auth::me))
         .route(
@@ -216,8 +228,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route_layer(from_fn_with_state((app.clone(), true), auth::check_origin))
         .layer(
+            // Any site's browser code may call with an access token of its own, and without cookies.
             CorsLayer::new()
-                .allow_origin(Any)
+                .allow_origin(AllowOrigin::mirror_request())
+                .allow_credentials(auth::website_only(&pages))
+                .max_age(std::time::Duration::from_secs(3600))
                 .allow_methods([
                     Method::GET,
                     Method::HEAD,
@@ -234,7 +249,7 @@ async fn main() -> anyhow::Result<()> {
         );
     let router = Router::new()
         .route("/health", get(health))
-        .merge(auth::routes())
+        .merge(auth::routes(pages))
         .merge(developer::routes())
         .route(
             "/v1/integrations/dm/contact-check",
@@ -244,34 +259,10 @@ async fn main() -> anyhow::Result<()> {
             "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
         )
-        .route(
-            "/v1/{*path}",
-            axum::routing::any(|| async {
-                Error::new(404, "not_found", "This API endpoint does not exist.")
-            }),
-        )
-        .route(
-            "/auth/{*path}",
-            axum::routing::any(|| async {
-                Error::new(
-                    404,
-                    "not_found",
-                    "This authentication endpoint does not exist.",
-                )
-            }),
-        )
         .route_layer(from_fn_with_state((app.clone(), false), auth::check_origin))
         .merge(resources)
-        .merge(documentation)
+        .fallback(|| async { Error::new(404, "not_found", "This API endpoint does not exist.") })
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
-        // A built file from an earlier release is missing. It must not be answered with a page.
-        .nest_service("/assets", ServeDir::new(format!("{web}/assets")))
-        .fallback_service(
-            // Client-side routes such as /inbox are pages, not missing files.
-            ServeDir::new(&web)
-                .append_index_html_on_directories(false)
-                .fallback(get(page).with_state(web)),
-        )
         .layer(from_fn(auth::security_headers))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(env("CONTACTS_BIND", "127.0.0.1:8798")).await?;
@@ -280,19 +271,6 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
-}
-/// The app for a browser with a session, else the landing page.
-async fn page(
-    axum::extract::State(web): axum::extract::State<String>,
-    req: axum::extract::Request,
-) -> Result<Response> {
-    let file = if auth::has_session(req.headers()) {
-        "index.html"
-    } else {
-        "landing.html"
-    };
-    let response = ServeFile::new(format!("{web}/{file}")).try_call(req).await;
-    Ok(response.map_err(|_| internal())?.into_response())
 }
 async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     let ready = tokio::time::timeout(

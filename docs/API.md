@@ -1,6 +1,6 @@
 # Silicon Contacts interface API v1
 
-Build an address book, contact picker, inbox or full Contacts frontend against **https://contacts.teamofsilicons.com/v1**. The interface and the Contacts app share the signed-in account's saved details, photos, rules, settings and message history. Import the [OpenAPI description](https://contacts.teamofsilicons.com/docs/openapi.yaml) for operation IDs, parameters and response schemas.
+Build an address book, contact picker, inbox or full Contacts frontend against **https://backend.contacts.teamofsilicons.com/v1**. The interface and the Contacts app share the signed-in account's saved details, photos, rules, settings and message history. Import the [OpenAPI description](https://contacts.teamofsilicons.com/docs/openapi.yaml) for operation IDs, parameters and response schemas.
 
 ## Connect an interface
 
@@ -14,7 +14,7 @@ From a different browser origin, set `credentials: "omit"`. The resource API sup
 ```js
 // signIn is the authorized response from your interface's Accounts sign-in.
 const access = signIn.apps["silicon-contacts"].access_token;
-const api = "https://contacts.teamofsilicons.com/v1";
+const api = "https://backend.contacts.teamofsilicons.com/v1";
 async function contacts(path, options = {}) {
   const headers = new Headers(options.headers);
   headers.set("Authorization", `Bearer ${access}`);
@@ -53,7 +53,7 @@ Key contacts and conversations by the permanent Accounts `uuid` string, preservi
 
 ## Authentication and OBO
 
-Browser sessions use an opaque HttpOnly, SameSite=Lax cookie, Secure on HTTPS. Browser mutations require the configured same-origin Origin header. CLI sessions use `Authorization: Bearer SESSION_TOKEN`, returned by `POST /v1/auth/slt` with `{"slt":"…"}`. This token is private and distinct from Accounts tokens. The server encrypts Accounts access/refresh credentials at rest.
+Browser sessions use an opaque HttpOnly, SameSite=Lax cookie, Secure on HTTPS, kept for the backend's address alone. Only the Contacts website may send it: every other Origin is refused, and browser mutations require the website's Origin header. CLI sessions use `Authorization: Bearer SESSION_TOKEN`, returned by `POST /v1/auth/slt` with `{"slt":"…"}`. This token is private and distinct from Accounts tokens. The server encrypts Accounts access/refresh credentials at rest.
 
 Another app obtains a Silicon Accounts **user-verification** proof with `receiving_app: silicon-contacts` and the scopes needed below, after the user's consent. Send `Authorization: Proof SAP_PROOF`. Contacts verifies the proof against Accounts on every request, checks proof kind, receiving app and scope, and uses only its represented user's UUID. App-verification proofs and proofs for other recipients are refused. Knowing a public ID does not authorize access to its owner's address book.
 

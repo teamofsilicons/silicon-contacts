@@ -142,12 +142,13 @@ mod tests {
         let app = App {
             db: db.clone(),
             accounts: AccountsClient::new(&accounts_url)?,
+            discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
                 app_id: "silicon-contacts".into(),
                 app_secret: "fixture".into(),
-                public_url: "http://localhost".into(),
-                accounts_url,
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
                 ting_url: "http://127.0.0.1:1".into(),
                 ting_app: "silicon-contacts".into(),
                 key: vec![7; 32],

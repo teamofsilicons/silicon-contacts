@@ -82,7 +82,7 @@ private profile and the API origin belonging to its saved Ting sign-in:
 
 ```sh
 SILICON_HOME=/path/to/agent-home \
-  ting --api-url https://ting.teamofsilicons.com listen --json
+  ting listen --json
 ```
 
 The command prints its new receiver ID and answers Ting's heartbeat. With a

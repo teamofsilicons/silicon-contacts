@@ -9,7 +9,7 @@ The files that create the Contacts server and install a release on it. A person 
 ## How it works
 
 1. **`stack.json`** is a CloudFormation template: one ARM server with a fixed IP address, a private S3 bucket for backups, and rules that allow only web traffic in. There is no SSH; administration goes through AWS Systems Manager.
-2. **The [release workflow](../.github/workflows/release.yml)**, started by hand on GitHub, builds the program and the website. **`package.py`** then puts them, `install.py` and the Caddy web server into one archive named after the commit.
+2. **The [release workflow](../.github/workflows/release.yml)**, started by hand on GitHub, builds the program. **`package.py`** then puts it, `install.py` and the Caddy web server into one archive named after the commit.
 3. **`install.py`** runs on the server as root:
    - checks the archive's checksum and commit
    - reads the secret settings from AWS Secrets Manager into a file only root can read
@@ -17,6 +17,8 @@ The files that create the Contacts server and install a release on it. A person 
    - saves a database backup to S3
    - switches to the new release and restarts the program
    - waits until `/health` answers, then restarts Caddy
+
+The [website](../web/README.md) is not here. It runs on Vercel.
 
 Caddy receives visitors over HTTPS, renews the certificate, and passes requests to the program, which listens only inside the server.
 
@@ -27,11 +29,11 @@ python3 deploy/package.py       # needs the builds and the Caddy download from t
 python3 deploy/install.py --help
 ```
 
-There is no automated test for this folder. After an install, check `/health`, the public page and a real sign-in. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
+There is no automated test for this folder. After an install, check `/health` and a real sign-in on the website. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
 
 ## Settings and addresses
 
-`install.py` needs `--archive`, `--sha256`, `--revision`, `--secret` (the name of the entry in Secrets Manager) and `--bucket`, with an optional `--region`. The entry must hold `DATABASE_URL`, `CONTACTS_APP_SECRET` and `CONTACTS_ENCRYPTION_KEY`. The public addresses are written in `install.py`.
+`install.py` needs `--archive`, `--sha256`, `--revision`, `--secret` (the name of the entry in Secrets Manager), `--bucket` and `--backend-url` (the address this server answers to), with an optional `--region`. The entry must hold `DATABASE_URL`, `CONTACTS_APP_SECRET` and `CONTACTS_ENCRYPTION_KEY`. Other addresses have defaults in [endpoints.rs](../crates/client/src/endpoints.rs); to change one, add its environment variable to the entry.
 
 ## Where data is kept
 

@@ -1,5 +1,6 @@
 //! Stateless client for Silicon Contacts. Authenticated methods use the caller's session
 //! or an Accounts user-verification proof. The client never stores credentials.
+pub mod endpoints;
 use serde_json::{Value, json};
 #[derive(Debug)]
 pub struct Error {
@@ -31,17 +32,13 @@ pub struct Client {
 }
 impl Client {
     pub fn new(url: &str) -> Result<Self> {
-        let url = reqwest::Url::parse(url)
-            .ok()
-            // Only http(s) URLs have the path segments every request below relies on.
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .ok_or_else(|| Error::local("invalid_url", "Enter an absolute Contacts API URL."))?;
+        let url = endpoints::origin(url)?;
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .map_err(network)?,
-            url,
+            url: url.parse().expect("an address that was just checked"),
             authorization: None,
         })
     }
@@ -262,6 +259,6 @@ mod tests {
         );
         // A bare parent reference is dropped, leaving the collection itself.
         assert_eq!(client.item("/v1/messages/", ".."), "/v1/messages");
-        assert!(Client::new("mailto:someone").is_err());
+        assert!(Client::new("http://contacts.example").is_err());
     }
 }

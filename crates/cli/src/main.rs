@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use fs2::FileExt;
 use serde_json::{Value, json};
-use silicon_contacts_client::Client;
+use silicon_contacts_client::{Client, endpoints};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -15,13 +15,9 @@ use std::{
 struct Args {
     #[arg(long, global = true, env = "SILICON_HOME")]
     home: Option<PathBuf>,
-    #[arg(
-        long,
-        global = true,
-        env = "CONTACTS_URL",
-        default_value = "https://contacts.teamofsilicons.com"
-    )]
-    api_url: String,
+    /// The Contacts backend to use, ahead of the saved setting and the default.
+    #[arg(long, global = true, env = endpoints::CONTACTS_BACKEND.env)]
+    contacts_backend_url: Option<String>,
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -66,6 +62,9 @@ enum Command {
     Relationships,
     #[command(subcommand)]
     Settings(Settings),
+    /// Show or change the settings saved on this computer.
+    #[command(subcommand)]
+    Config(Config),
     /// Resolve a c:id or si:id to its permanent account identity.
     Lookup {
         id: String,
@@ -138,6 +137,26 @@ enum Settings {
         block_unknown: Option<bool>,
     },
 }
+#[derive(Subcommand)]
+enum Config {
+    /// Show the saved settings.
+    Get,
+    /// Save a setting. A flag or an environment variable still comes first.
+    Set { setting: Setting, value: String },
+    /// Go back to the default.
+    Unset { setting: Setting },
+}
+#[derive(Clone, clap::ValueEnum)]
+enum Setting {
+    ContactsBackendUrl,
+}
+impl Setting {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ContactsBackendUrl => "contacts-backend-url",
+        }
+    }
+}
 fn stdin() -> anyhow::Result<String> {
     let mut s = String::new();
     std::io::stdin().read_to_string(&mut s)?;
@@ -204,10 +223,40 @@ async fn run(args: Args) -> anyhow::Result<Value> {
     lock.lock_exclusive()?;
     let state_path = dir.join("session.json");
     let pending_path = dir.join("pending-send.json");
+    let config_path = dir.join("config.json");
+    // Unlike the files below, a damaged one is an error: the default address is not a safe guess.
+    let mut config: serde_json::Map<String, Value> = if config_path.exists() {
+        serde_json::from_slice(&std::fs::read(&config_path)?).map_err(|_| {
+            anyhow::anyhow!(
+                "Repair or remove {}: it is not valid.",
+                config_path.display()
+            )
+        })?
+    } else {
+        Default::default()
+    };
+    if let Command::Config(change) = args.command {
+        match change {
+            Config::Get => return Ok(config.into()),
+            Config::Set { setting, value } => {
+                config.insert(setting.name().into(), endpoints::origin(&value)?.into())
+            }
+            Config::Unset { setting } => config.remove(setting.name()),
+        };
+        private_write(&config_path, &config.clone().into())?;
+        return Ok(config.into());
+    }
+    let saved = config.get(Setting::ContactsBackendUrl.name());
+    let backend_url = endpoints::origin(
+        args.contacts_backend_url
+            .as_deref()
+            .or(saved.and_then(Value::as_str))
+            .unwrap_or(endpoints::CONTACTS_BACKEND.default),
+    )?;
     let state = read_value(&state_path);
-    let base = Client::new(&args.api_url)?;
+    let base = Client::new(&backend_url)?;
     if let Command::Accounts = args.command {
-        return Ok(json!({"app_id":"silicon-contacts","api_url":args.api_url,"home":home}));
+        return Ok(json!({"app_id":"silicon-contacts","backend_url":backend_url,"home":home}));
     }
     if let Command::Login {
         action: Some(LoginAction::Status),
@@ -215,9 +264,9 @@ async fn run(args: Args) -> anyhow::Result<Value> {
     } = args.command
     {
         anyhow::ensure!(!slt_stdin, "Choose login status or login --slt-stdin.");
-        if state["api_url"] != args.api_url || state["session_token"].as_str().is_none() {
+        if state["backend_url"] != backend_url || state["session_token"].as_str().is_none() {
             return Ok(
-                json!({"authenticated": false, "app_id": "silicon-contacts", "api_url": args.api_url}),
+                json!({"authenticated": false, "app_id": "silicon-contacts", "backend_url": backend_url}),
             );
         }
         return match base
@@ -242,7 +291,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
         let value = base.login(stdin()?.trim()).await?;
         private_write(
             &state_path,
-            &json!({"api_url":args.api_url,"session_token":value["session_token"]}),
+            &json!({"backend_url":backend_url,"session_token":value["session_token"]}),
         )?;
         if pending_path.exists() {
             std::fs::remove_file(&pending_path)?;
@@ -250,7 +299,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
         return Ok(json!({"authenticated":true,"account":value["account"]}));
     }
     anyhow::ensure!(
-        state["api_url"] == args.api_url,
+        state["backend_url"] == backend_url,
         "This home has no session for this Contacts server. Sign in with login --slt-stdin."
     );
     let token = state["session_token"]
@@ -330,7 +379,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                     key.is_none()
                         && prior["to"] == to
                         && prior["body"] == body
-                        && prior["api_url"] == args.api_url
+                        && prior["backend_url"] == backend_url
                 });
                 let session_id = if prior_key.is_some() {
                     prior["session_id"].as_str().map(str::to_owned)
@@ -342,7 +391,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 private_write(
                     &pending_path,
-                    &json!({"to":to,"body":body,"key":key,"api_url":args.api_url,"session_id":session_id}),
+                    &json!({"to":to,"body":body,"key":key,"backend_url":backend_url,"session_id":session_id}),
                 )?;
                 let result = client
                     .send_with_session(&to, &body, &key, session_id.as_deref())
@@ -377,7 +426,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
             }
         },
         Command::Lookup { id } => client.lookup(&id).await?,
-        Command::Login { .. } | Command::Accounts => unreachable!(),
+        Command::Login { .. } | Command::Accounts | Command::Config(_) => unreachable!(),
     };
     Ok(v)
 }

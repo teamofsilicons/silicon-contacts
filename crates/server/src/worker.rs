@@ -75,13 +75,15 @@ async fn register(app: &App) -> Result<()> {
     Ok(())
 }
 async fn enroll(app: &App) -> Result<()> {
+    let issuer = &app.discovery().await?.issuer;
     let rows = sqlx::query(
         "SELECT DISTINCT ON(s.owner) s.hash,s.owner FROM sessions s \
          LEFT JOIN subscriptions t ON t.owner=s.owner \
-         WHERE NOT s.revoked AND (t.owner IS NULL OR t.registered_at<$1) \
+         WHERE NOT s.revoked AND s.issuer=$2 AND (t.owner IS NULL OR t.registered_at<$1) \
          ORDER BY s.owner,s.created_at DESC",
     )
     .bind(now() - 3600)
+    .bind(issuer)
     .fetch_all(&app.db)
     .await?;
     for r in rows {
@@ -425,12 +427,13 @@ mod tests {
         let app = App {
             db,
             accounts: AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+            discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
                 app_id: "silicon-contacts".into(),
                 app_secret: "test".into(),
-                public_url: "http://localhost".into(),
-                accounts_url: "http://127.0.0.1:8797".into(),
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
                 ting_url: "http://127.0.0.1:8797".into(),
                 ting_app: "ting".into(),
                 key: vec![0; 32],
@@ -448,7 +451,7 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES('owner','owner','test',0,0)").execute(&app.db).await.unwrap();
+        sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at,issuer) VALUES('owner','owner','test',0,0,'test')").execute(&app.db).await.unwrap();
         // The New York owner uses Contacts only through an interface.
         sqlx::query("INSERT INTO subscriptions(owner,registered_at,interface_enabled) VALUES('new-york',0,true)").execute(&app.db).await.unwrap();
         sqlx::query("INSERT INTO contacts(owner,peer,name,birthday_month,birthday_day,birthday_year,created_at,updated_at) VALUES('owner','peer','Buddy',11,6,2000,0,0)").execute(&app.db).await.unwrap();

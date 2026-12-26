@@ -5,20 +5,19 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { ApiError } from "./api";
+import { ApiError, at } from "./api";
 import { App } from "./app";
 import "./base.css";
 import "./app.css";
 
 let leaving = false;
-/** The server drops an ended session's cookie, so loading the page again shows the signed-out site. */
+/** The backend drops an ended session's cookie, then the site shows its signed-out pages. */
 async function signedOut() {
   if (leaving) return;
   leaving = true;
-  const { status } = await fetch("/v1/me");
+  const { status } = await fetch(`${at.backend}/v1/me`, { credentials: "include" });
   if (status !== 401) leaving = false;
-  else if (import.meta.env.DEV) location.assign("/landing.html");
-  else location.reload();
+  else location.assign("/api/signed-out");
 }
 const client = new QueryClient({
   queryCache: new QueryCache({
