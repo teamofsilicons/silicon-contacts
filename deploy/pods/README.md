@@ -10,11 +10,11 @@ A pod is one running copy of the backend in its own small box. Kubernetes starts
 | --- | --- |
 | [Dockerfile](../../Dockerfile) | Builds the image: the program, and nothing else |
 | [pod.yaml](../pod.yaml) | What the program needs, for the infrastructure project |
-| [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one |
 | [test.sh](test.sh) | Runs all tests of a finished image, which are the next three |
 | [old-data.sh](old-data.sh), [old-data.sql](old-data.sql) | Copies a filled 0.2.0 database from Postgres 16 to 18, runs `migrate`, compares every row, and works with it |
 | [api-test.sh](api-test.sh) | Asks the finished image every call of the API, with two copies taking turns |
-| [pod.yml](../../.github/workflows/pod.yml) | Runs both tests and the Rust tests on GitHub for the branch `next/pods` |
+| [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one, and that a crash loses nothing |
+| [tests.yml](../../.github/workflows/tests.yml) | Builds the image once on GitHub and runs all of this, for every pull request, for `main` and for `next/pods` |
 
 ## How it works
 
