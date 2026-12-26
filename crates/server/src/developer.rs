@@ -102,12 +102,15 @@ async fn lookup(
     ))
 }
 
-pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
-    if headers
+/// Whether the developer portal asks, which may not see who is muted or blocked.
+pub fn connection_used(headers: &HeaderMap) -> bool {
+    headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("Developer "))
-    {
+}
+pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
+    if connection_used(headers) {
         return Err(Error::new(
             403,
             "insufficient_scope",
@@ -142,16 +145,18 @@ mod tests {
         let app = App {
             db: db.clone(),
             accounts: AccountsClient::new(&accounts_url)?,
+            discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
                 app_id: "silicon-contacts".into(),
                 app_secret: "fixture".into(),
-                public_url: "http://localhost".into(),
-                accounts_url,
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
                 ting_url: "http://127.0.0.1:1".into(),
                 ting_app: "silicon-contacts".into(),
                 key: vec![7; 32],
             }),
+            stopping: watch::channel(false).1,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);

@@ -37,7 +37,7 @@ SSM installation receipt: `9cb2f2ba-2370-477e-949d-59524797bbdf`. Service/restor
 
 A full Carbon browser OAuth round trip, cross-account production messaging and live cross-app OBO grant/revocation were not exercised. They have local protocol/database acceptance coverage; production authenticated checks used only the authorized shared Silicon identity. Accounts now explicitly grants Contacts basic directory name/photo access for active Accounts identities, including people who have never signed into Contacts. Private contact fields remain outside that capability.
 
-For another release, build and verify immutable artifacts, back up the database, use `deploy/install.py` to activate a checksum-verified bundle, and verify public and authenticated behavior again. Installer failures stop Contacts services; review schema compatibility and the pre-deploy backup before recovery. Do not assume an old binary is compatible with a newer schema.
+For another release, build and verify immutable artifacts, back up the database, use `deploy/install.py` to activate a checksum-verified bundle (from the address split on, with `--backend-url https://backend.contacts.teamofsilicons.com`), and verify public and authenticated behavior again. Installer failures stop Contacts services; review schema compatibility and the pre-deploy backup before recovery. Do not assume an old binary is compatible with a newer schema.
 
 ## Directory profile fix — 2026-11-06
 

@@ -4,43 +4,56 @@ Last updated: 2026-12-26
 
 ## What this is
 
-The pages at contacts.teamofsilicons.com: a landing page for visitors, and the app for people who are signed in. It is built with React, Vite and Silicon UI into plain files. Today the [backend](../crates/server/README.md) serves those files.
+The pages at contacts.teamofsilicons.com: a landing page for visitors, and the app for people who are signed in. It is built with React, Vite and Silicon UI, and runs on Vercel. It calls only the [backend](../crates/server/README.md).
 
 ## How it works
 
-There are two separate pages, and the backend chooses: `index.html` (the app) for a browser with a session cookie, `landing.html` for everyone else.
+There are two separate pages: `index.html` (the app) for a browser that is signed in, `landing.html` for everyone else.
+
+**The server part** is small. Each file in `api` is one function on Vercel, and the code is in `server/site.ts`. `page` chooses the page, puts the addresses into it and sets the content policy. `vercel.json` sends every page address there. Built files come straight from Vercel.
 
 **The landing page** is plain HTML. `src/landing/landing.ts` only moves things while you scroll, so the page works without it.
 
 **The app:**
 
-1. `src/main.tsx` starts it. When the backend says the session has ended, it loads the page again, which then shows the landing page.
+1. `src/main.tsx` starts it. When the backend says the session has ended, it opens `/api/signed-out`, which leads to the landing page.
 2. `src/app.tsx` has the menu, the account menu, and the choice of page by address: `/`, `/contacts/…`, `/inbox`, `/inbox/…`, `/settings`.
 3. The pages are in `src/pages`. Forms and questions are in `src/dialogs.tsx`, which loads a moment after the page. Shared pieces are in `src/parts.tsx`.
 4. All calls to the backend go through `src/api.ts`. It asks for the list of conversations every five seconds, which is how new messages appear.
 
-**Signing in** is a link to `/auth/start`. The backend does the rest and sets the cookie. The website's own code never sees a token.
+**Signing in** is a link to `/api/sign-in`, which sends the browser to the backend. The backend does the rest, keeps the session in a cookie for its own address, and returns the browser to `/api/signed-in`. That sets a second cookie, `sc_signed_in`, which only says which page to show. The website never sees a session or a token.
 
 ## How to run and test it
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev          # http://127.0.0.1:8799, passing API calls to a backend on port 8798
-pnpm build        # checks the types and writes dist/
+pnpm dev          # http://contacts.localhost:8799, with the backend on this computer
+pnpm build        # checks the types, writes files to dist/ and the two pages to html/
+pnpm preview      # the built website on the same address
 ```
 
-Open `/landing.html` for the landing page while developing. Start the local backend first: see [its README](../crates/server/README.md#how-to-run-and-test-it). The website has no automated tests of its own. The end-to-end tests check that its pages and files are served, and [TESTING.md](../docs/TESTING.md) lists what to try in a browser.
+Use that name and not `127.0.0.1`, or the browser will not send the cookie. Start the local backend first: see [its README](../crates/server/README.md#how-to-run-and-test-it). The website has no automated tests of its own. The end-to-end tests check its pages, files and sign-in steps, and [TESTING.md](../docs/TESTING.md) lists what to try in a browser.
 
 ## Settings and addresses
 
-No settings. The website calls the backend on the address it was opened from. Links to other Team of Silicons sites are in `landing.html`, `src/app.tsx` and `src/pages/settings.tsx`.
+All addresses are in `server/endpoints.ts`, each with a default and an environment variable:
+
+| Name | What it does |
+| --- | --- |
+| `SILICON_CONTACTS_BACKEND_URL` | The backend the browser calls |
+| `SILICON_CONTACTS_URL` | This website |
+| `SILICON_ACCOUNTS_URL`, `SILICON_APPS_URL`, `SILICON_DEVELOPERS_URL`, `SILICON_WWW_URL` | Links to the other sites |
+
+They are read when a page is opened, not when the website is built. On Vercel, deploy again after changing one. The website has no secrets.
 
 ## Where data is kept
 
-On the backend. The browser keeps the session cookie, which page code cannot read, and whether the sidebar is open.
+On the backend. The browser keeps the backend's session cookie, which page code cannot read, `sc_signed_in`, and whether the sidebar is open.
 
 ## Things that surprise people
 
 - `public/docs/api.md` is a link to `docs/API.md`. Edit that one. `openapi.yaml` is the real file.
-- The backend sets a strict content policy. A script, font or call from another address is blocked until `security_headers` in `crates/server/src/auth.rs` allows it.
+- The content policy is strict. A script, font or call from another address is blocked until `page` in `server/site.ts` allows it.
+- `index.html` must not end up in `dist`: Vercel would send it to everyone, signed in or not. The build moves both pages to `html`.
+- `/v1` and `/auth` do not work here. They are the backend's, and this address answers "not found".
 - Files in `assets/` are kept by browsers for a year. That is safe, because a changed file gets a new name.

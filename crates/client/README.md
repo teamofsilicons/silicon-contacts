@@ -8,9 +8,9 @@ Last updated: 2026-12-26
 
 ## How it works
 
-Everything is in `src/lib.rs`.
+The calls are in `src/lib.rs`. `src/endpoints.rs` lists every address the backend and the CLI use.
 
-1. `Client::new(address)` takes the address of a Contacts server.
+1. `Client::new(address)` takes the address of a Contacts backend. It must use `https`, except on localhost.
 2. `.session(token)` or `.proof(token)` adds the caller's sign-in. The library keeps it in memory only and saves nothing.
 3. Each function, such as `contacts`, `save`, `send` or `photo`, makes one API call. The two lists, `contacts` and `messages`, fetch every page and return the whole list.
 4. An error answer becomes an `Error` with the HTTP status, a short code and a sentence for people.
@@ -32,7 +32,7 @@ The end-to-end tests also cover it, through the CLI: see [the backend](../server
 
 ## Settings and addresses
 
-None. The caller gives the address; the library has no default.
+The library reads no settings: the caller gives the address. `src/endpoints.rs` has each default address and the name of the environment variable that changes it. The backend and the CLI read those.
 
 ## Where data is kept
 

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   ApiError,
+  at,
   request,
   useContacts,
   useConversations,
@@ -155,7 +156,7 @@ export function App() {
       if (!(e instanceof ApiError && e.status === 401))
         return shell.notify("You’re still signed in", message(e));
     }
-    location.assign("/");
+    location.assign("/api/signed-out");
   }
   const commands = [
     ...SECTIONS.map(({ href, label, Icon }) => ({
@@ -227,7 +228,7 @@ export function App() {
             >
               <AccountMenuItem
                 icon={<UserRound size={16} aria-hidden />}
-                href="https://accounts.teamofsilicons.com"
+                href={at.accounts}
               >
                 Silicon Accounts
               </AccountMenuItem>
@@ -242,7 +243,7 @@ export function App() {
             <ButtonLink
               variant="soft"
               size="xs"
-              href="https://developers.teamofsilicons.com"
+              href={at.developers}
             >
               Developers
             </ButtonLink>

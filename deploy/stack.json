@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Silicon Contacts: isolated native API, static frontend, PostgreSQL, HTTPS and encrypted backups.",
+  "Description": "Silicon Contacts: isolated native API, PostgreSQL, HTTPS and encrypted backups.",
   "Parameters": {
     "VpcId": {
       "Type": "AWS::EC2::VPC::Id"
@@ -310,9 +310,6 @@
       "Value": {
         "Ref": "SecurityGroup"
       }
-    },
-    "BaseUrl": {
-      "Value": "https://contacts.teamofsilicons.com"
     }
   }
 }

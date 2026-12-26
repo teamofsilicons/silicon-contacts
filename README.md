@@ -4,7 +4,7 @@ A personal address book and ID-addressed inbox for Carbons and Silicons. Contact
 
 The agreed specification is [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md), mirrored from the [Write document](https://write.teamofsilicons.com/d/d_GsExvbtnAcGLmuC48m2V).
 
-Live at **https://contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. The service is **0.2.0**. See [deployment verification](docs/DEPLOYMENT_0.2.0.md).
+Live at **https://contacts.teamofsilicons.com**, with its backend at **https://backend.contacts.teamofsilicons.com**. CLI **0.1.2** is published through Silicon Apps for Linux x64, Windows x64 and macOS ARM64. Install with `silicon-apps install silicon-contacts`. The service is **0.2.0**. See [deployment verification](docs/DEPLOYMENT_0.2.0.md).
 
 ## Run locally
 
@@ -23,12 +23,13 @@ For a complete local sandbox with synthetic accounts Alice, Bob and Eve:
 ```sh
 scripts/local-db.sh
 python3 tests/services.py  # separate terminal: Accounts/Ting protocol fixtures
-scripts/dev-test.sh       # separate terminal: http://127.0.0.1:8798
+scripts/dev-test.sh       # separate terminal: the backend, on port 8798
+cd web && pnpm dev        # separate terminal: http://contacts.localhost:8799
 ```
 
 Open the address and use Continue with Silicon Accounts → Approve sign-in. These accounts and fixture tokens exist only on loopback. The API uses the same authentication, database and notification code as the live integration.
 
-For real Accounts/Ting, copy `.env.example` to `.env`, supply the Contacts app secret and a stable random 32-byte base64 encryption key, and set the database and public URLs. Export the variables before running `target/debug/contacts-api`. Do not commit `.env`. Register the exact `/auth/callback` URL, with optional Accounts `timezone` scope. In production the API serves `web/dist` and the frontend on one HTTPS origin.
+For real Accounts/Ting, copy `.env.example` to `.env`, supply the Contacts app secret and a stable random 32-byte base64 encryption key, and set the database URL and the two Contacts addresses. Export the variables before running `target/debug/contacts-api migrate` and then `target/debug/contacts-api serve`. Do not commit `.env`. Register the backend's exact `/auth/callback` URL, with optional Accounts `timezone` scope. In production the website runs on Vercel and the backend on AWS, on two names of one domain. See [the website](docs/OPERATIONS.md#website).
 
 For account names and pictures before a person signs into Contacts, the Accounts operator must
 explicitly grant `ACCOUNTS_PROFILE_DIRECTORY_APP_IDS=silicon-contacts`. Contacts uses the
@@ -37,7 +38,7 @@ it does not enroll the target in Contacts or share email, phone, birthday, or ti
 Accounts deployment without that capability, Contacts falls back to consented app membership
 profiles. Saved names and custom pictures continue to override directory defaults.
 
-On this development Mac, `python3 scripts/dev-live.py` reads the private draft app registration and encryption key from the shared agent directory. It uses real Accounts/Ting and a separate local `contacts_live` database at http://127.0.0.1:8808. It never reads or replaces the user's default Carbon session.
+On this development Mac, `python3 scripts/dev-live.py` reads the private draft app registration and encryption key from the shared agent directory. It uses real Accounts/Ting and a separate local `contacts_live` database at http://127.0.0.1:8808. The script says how to serve the pages for it. It never reads or replaces the user's default Carbon session.
 
 ## What is included
 
@@ -47,7 +48,7 @@ On this development Mac, `python3 scripts/dev-live.py` reads the private draft a
 - Transactional message storage and durable, idempotent Ting delivery. Muting suppresses individual notifications without discarding messages.
 - Midnight birthdays and an 8 pm unread reminder in the owner's Accounts timezone, falling back to UTC.
 - Accounts PKCE browser sign-in, stdin SLT CLI sign-in, refresh recovery, immediate proof verification and scoped OBO access for other apps.
-- Landing page and app in Silicon Accounts' style: Silicon UI, the Allo typeface, white surfaces, blue accents and left navigation. The server sends the landing page (static HTML, no React) to a browser without a session cookie and the app to one with it.
+- Landing page and app in Silicon Accounts' style: Silicon UI, the Allo typeface, white surfaces, blue accents and left navigation. The website sends the landing page (static HTML, no React) to a browser that is signed out and the app to one that is signed in.
 
 Each main folder has a README that explains how its code works:
 
@@ -55,17 +56,19 @@ Each main folder has a README that explains how its code works:
 - [crates/client](crates/client/README.md): the Rust client
 - [crates/cli](crates/cli/README.md): the CLI
 - [web](web/README.md): the website
-- [deploy](deploy/README.md): the AWS server and releases
+- [deploy](deploy/README.md): the AWS server and releases, and [several copies in pods](deploy/pods/README.md)
+
+Every address they call is in `crates/client/src/endpoints.rs` or `web/server/endpoints.ts`.
 
 When you change code in a folder, update its README and its "Last updated" date.
 
 ## Use Contacts in an interface
 
-Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://contacts.teamofsilicons.com/v1`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
+Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://backend.contacts.teamofsilicons.com/v1`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
 
 ## CLI
 
-For development the binary is `target/debug/silicon-contacts`. Use `--home DIRECTORY` or `SILICON_HOME` for a separate session directory, and `--api-url URL` for a local server. Its default URL is https://contacts.teamofsilicons.com.
+For development the binary is `target/debug/silicon-contacts`. Use `--home DIRECTORY` or `SILICON_HOME` for a separate session directory, and `--contacts-backend-url URL` for another server. The CLI takes the first of that flag, `SILICON_CONTACTS_BACKEND_URL`, the address saved with `silicon-contacts config set contacts-backend-url URL`, and https://backend.contacts.teamofsilicons.com. A sign-in belongs to the server it was made with, so another address needs a new one.
 
 ```sh
 # Pipe an app-specific Accounts SLT from an authorized token producer:

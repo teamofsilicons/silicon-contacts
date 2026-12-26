@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a committed native ARM64 API and its static frontend."""
+"""Package a committed native ARM64 API. The website is built and served by Vercel."""
 import hashlib, json, os, shutil, subprocess, tarfile
 from pathlib import Path
 
@@ -12,7 +12,6 @@ out=root/'artifacts/production';bundle=out/'bundle'
 if bundle.exists():shutil.rmtree(bundle)
 (bundle/'bin').mkdir(parents=True)
 shutil.copy2(root/'target/aarch64-unknown-linux-gnu/release/contacts-api',bundle/'bin/contacts-api')
-shutil.copytree(root/'web/dist',bundle/'web')
 with tarfile.open(out/'caddy_2.11.7_linux_arm64.tar.gz') as archive:
     archive.extract('caddy',bundle/'bin',filter='data')
 shutil.copy2(root/'deploy/install.py',bundle/'install.py')

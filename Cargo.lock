@@ -1199,12 +1199,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2624,9 +2618,8 @@ dependencies = [
 
 [[package]]
 name = "silicon-accounts-client"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d8c9fb0cdc240836d4925dc4d24a5a4ca5865d87422f6149f5abf37ea9ee7ec"
+version = "0.10.0"
+source = "git+https://github.com/teamofsilicons/silicon-accounts?rev=595da90ad98bf89e1e59ab2104083524ed0bb684#595da90ad98bf89e1e59ab2104083524ed0bb684"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2648,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2663,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -2672,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-contacts-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2686,6 +2679,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "silicon-accounts-client",
+ "silicon-contacts-client",
  "sqlx",
  "tokio",
  "tower-http 0.7.1",
@@ -3203,19 +3197,9 @@ checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
 dependencies = [
  "bitflags",
  "bytes",
- "futures-core",
- "futures-util",
  "http",
- "http-body",
- "http-body-util",
- "http-range-header",
- "httpdate",
- "mime",
- "mime_guess",
  "percent-encoding",
  "pin-project-lite",
- "tokio",
- "tokio-util",
  "tower-layer",
  "tower-service",
 ]
@@ -3277,6 +3261,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce3ac3b993e76bff41d19cde2460435c03546dccdbf77255452bacf9e768bba"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3286,12 +3280,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]

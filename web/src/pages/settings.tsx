@@ -4,6 +4,7 @@ import { ButtonLink } from "@teamofsilicons/silicon-ui/button-link";
 import { PageBar } from "@teamofsilicons/silicon-ui/page-bar";
 import { Plus } from "lucide-react";
 import {
+  at,
   request,
   useContacts,
   useRelations,
@@ -70,7 +71,7 @@ export function Settings() {
             <ButtonLink
               variant="secondary"
               size="sm"
-              href="https://accounts.teamofsilicons.com"
+              href={at.accounts}
             >
               Change
             </ButtonLink>

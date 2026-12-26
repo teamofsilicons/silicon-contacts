@@ -1,12 +1,12 @@
 # Silicon Contacts interface API v1
 
-Build an address book, contact picker, inbox or full Contacts frontend against **https://contacts.teamofsilicons.com/v1**. The interface and the Contacts app share the signed-in account's saved details, photos, rules, settings and message history. Import the [OpenAPI description](https://contacts.teamofsilicons.com/docs/openapi.yaml) for operation IDs, parameters and response schemas.
+Build an address book, contact picker, inbox or full Contacts frontend against **https://backend.contacts.teamofsilicons.com/v1**. The interface and the Contacts app share the signed-in account's saved details, photos, rules, settings and message history. Import the [OpenAPI description](https://contacts.teamofsilicons.com/docs/openapi.yaml) for operation IDs, parameters and response schemas.
 
 ## Connect an interface
 
 1. Include `silicon-contacts` in your interface's app IDs. After Accounts sign-in, read `apps["silicon-contacts"].access_token` from the authorized response. If the account has not granted Contacts access, offer sign-in before loading private data.
 2. Send that token in `Authorization: Bearer TOKEN` on **every** Contacts resource request, including private photo downloads. Keep the interface secret and refresh credentials on the interface backend. The interface owns renewal and sign-out.
-3. Call `GET /v1/me` for the permanent owner UUID and their current profile. Contacts checks live Accounts introspection for an active access token issued to `silicon-contacts` and matches its subject to Accounts userinfo. Each resource handler applies the same owner, participant and recipient-policy checks used by the native frontend. An app access token grants the signed-in account's Contacts operations. Accounts profile and optional timezone scopes control identity fields. The narrower proof scopes in the table below apply to delegated OBO calls only.
+3. Call `GET /v1/me` for the permanent owner UUID and their current profile. On every request, Contacts asks Accounts whether the access token is active and was issued to `silicon-contacts`. It reads the profile behind it from Accounts userinfo, for the same subject only, at most once a minute (`/v1/me` always). Each resource handler applies the same owner, participant and recipient-policy checks used by the native frontend. An app access token grants the signed-in account's Contacts operations. Accounts profile and optional timezone scopes control identity fields. The narrower proof scopes in the table below apply to delegated OBO calls only.
 4. If the account wants Ting notifications, call `POST /v1/notifications/subscription` once after authorization. Inbox and address-book operations work independently of enrollment.
 
 From a different browser origin, set `credentials: "omit"`. The resource API supports CORS preflights for `Authorization`, `Content-Type` and `Idempotency-Key`. Cookie sessions, CLI sessions, proof-based integrations and local sign-in routes are for their existing first-party or server-side callers.
@@ -14,7 +14,7 @@ From a different browser origin, set `credentials: "omit"`. The resource API sup
 ```js
 // signIn is the authorized response from your interface's Accounts sign-in.
 const access = signIn.apps["silicon-contacts"].access_token;
-const api = "https://contacts.teamofsilicons.com/v1";
+const api = "https://backend.contacts.teamofsilicons.com/v1";
 async function contacts(path, options = {}) {
   const headers = new Headers(options.headers);
   headers.set("Authorization", `Bearer ${access}`);
@@ -53,13 +53,14 @@ Key contacts and conversations by the permanent Accounts `uuid` string, preservi
 
 ## Authentication and OBO
 
-Browser sessions use an opaque HttpOnly, SameSite=Lax cookie, Secure on HTTPS. Browser mutations require the configured same-origin Origin header. CLI sessions use `Authorization: Bearer SESSION_TOKEN`, returned by `POST /v1/auth/slt` with `{"slt":"…"}`. This token is private and distinct from Accounts tokens. The server encrypts Accounts access/refresh credentials at rest.
+Browser sessions use an opaque HttpOnly, SameSite=Lax cookie, Secure on HTTPS, kept for the backend's address alone. Only the Contacts website may send it: every other Origin is refused, and browser mutations require the website's Origin header. CLI sessions use `Authorization: Bearer SESSION_TOKEN`, returned by `POST /v1/auth/slt` with `{"slt":"…"}`. This token is private and distinct from Accounts tokens. The server encrypts Accounts access/refresh credentials at rest.
 
 Another app obtains a Silicon Accounts **user-verification** proof with `receiving_app: silicon-contacts` and the scopes needed below, after the user's consent. Send `Authorization: Proof SAP_PROOF`. Contacts verifies the proof against Accounts on every request, checks proof kind, receiving app and scope, and uses only its represented user's UUID. App-verification proofs and proofs for other recipients are refused. Knowing a public ID does not authorize access to its owner's address book.
 
 | Endpoint | Method | OBO scope |
 | --- | --- | --- |
 | `/v1/me`, `/v1/lookup?q=c:id` | GET | `contacts.read` |
+| `/v1/lookup` | POST | `contacts.read` |
 | `/v1/contacts`, `/v1/contacts/UUID` | GET | `contacts.read` |
 | `/v1/contacts` | POST | `contacts.write` |
 | `/v1/contacts/UUID` | PUT, DELETE | `contacts.write` |
@@ -90,6 +91,45 @@ DM checks incoming chat requests with `POST /v1/integrations/dm/contact-check`. 
 
 List contacts with `limit` (clamped to 1–200, default 100), `offset` (nonnegative, default 0), and optional `q` for case-insensitive saved-name/current-ID matching. Combine `kind=carbon|silicon` and an exact `trust` filter (`trust=2` for Trusted). Results are sorted by saved name then UUID. Advance `offset` by the number of returned `items` until you reach the filtered `total` or an empty page. Concurrent edits can move items between pages.
 
+### Many people at once
+
+To show a list of people your app already knows, ask for all of them with one `POST /v1/lookup` instead of one call each. Send 1 to 100 IDs, any mix of UUIDs, `c:id` and `si:id`:
+
+```json
+{"ids": ["22222222-2222-4222-8222-222222222222", "c:eve", "c:nobody"]}
+```
+
+`items` has one answer for each ID, in the same order, with the ID you sent as `query`:
+
+```json
+{
+  "items": [
+    {
+      "query": "22222222-2222-4222-8222-222222222222",
+      "account": {"uuid":"22222222-2222-4222-8222-222222222222","id":"si:assistant","kind":"silicon","display_name":"Assistant","pfp_url":"","status":"active"},
+      "contact": {"uuid":"22222222-2222-4222-8222-222222222222","name":"Research partner","trust":1},
+      "muted": false, "blocked": false
+    },
+    {
+      "query": "c:eve",
+      "account": {"uuid":"33333333-3333-4333-8333-333333333333","id":"c:eve","kind":"carbon","display_name":"Eve","pfp_url":"","status":"active"},
+      "contact": null,
+      "muted": false, "blocked": true
+    },
+    {
+      "query": "c:nobody",
+      "error": {"code":"account_not_found","message":"That Carbon or Silicon could not be found."}
+    }
+  ]
+}
+```
+
+- `contact` is what `GET /v1/contacts/UUID` returns (shortened here), or `null` if the caller has not saved this person.
+- `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two.
+- A wrong or unknown ID fails alone. No IDs, or more than 100, is 422 `invalid_ids`.
+- A name found by UUID can be ten minutes old, as in lists. Prefer UUIDs: Contacts usually answers them without asking Accounts.
+- A Contacts backend from before this call answers 405. Then ask one by one.
+
 POST and PUT replace the complete saved-details snapshot. Preserve fields you want to retain when updating; omitted optional details are cleared/defaulted. Example:
 
 ```json
@@ -111,7 +151,7 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
-Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once a minute, so a changed ID, name or picture can take that long to show; `/v1/lookup` is always current. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
+Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once every ten minutes, so a changed ID, name or picture can take that long to show; `GET /v1/lookup` is always current. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
 
 ```js
 const upload = new FormData();

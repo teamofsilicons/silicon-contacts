@@ -7,21 +7,37 @@ use axum::{
     routing::post,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use silicon_accounts_client::{ProofVerification, types::ProofKind};
+use silicon_accounts_client::{
+    ProofVerification,
+    types::{AccountSummary, ProofKind, TokenResponse},
+};
 use std::collections::HashMap;
 /// How long a browser has to finish a sign-in it started.
 pub const SIGN_IN_SECONDS: i64 = 600;
-pub fn routes() -> Router<App> {
+/// Only the Contacts website's exact address may send the session cookie, which `check_origin` also
+/// enforces.
+pub fn website_only(pages: &HeaderValue) -> AllowCredentials {
+    let pages = pages.clone();
+    AllowCredentials::predicate(move |origin, _| origin == pages)
+}
+/// Sign-in happens on this address, so the browser keeps the session cookie for it alone.
+pub fn routes(pages: HeaderValue) -> Router<App> {
+    let website = CorsLayer::new()
+        .allow_credentials(website_only(&pages))
+        .allow_origin(AllowOrigin::list([pages]))
+        .allow_methods([Method::POST])
+        .allow_headers([header::CONTENT_TYPE]);
     Router::new()
         .route("/auth/start", get(start))
         .route("/auth/callback", get(callback))
         .route("/v1/auth/slt", post(slt))
-        .route("/v1/auth/logout", post(logout))
+        .route("/v1/auth/logout", post(logout).layer(website))
 }
+/// Whether browser code from anywhere but the Contacts website sent this.
 fn foreign_origin(app: &App, headers: &HeaderMap) -> bool {
     headers
         .get("origin")
-        .is_some_and(|origin| origin != app.config.public_url.as_str())
+        .is_some_and(|origin| origin != app.config.pages_url.as_str())
 }
 fn invalid_origin() -> Error {
     Error::new(
@@ -52,34 +68,25 @@ pub async fn check_origin(
         return Err(Error::new(
             403,
             "origin_required",
-            "Browser changes require the same origin.",
+            "Browser changes must come from the Contacts website.",
         ));
     }
     Ok(next.run(req).await)
 }
 pub async fn security_headers(req: Request, next: Next) -> Response {
-    let asset = req.uri().path().starts_with("/assets/");
     let mut response = next.run(req).await;
-    // Built files carry a hash of their content in their name, so a browser never asks for one twice.
-    let cache = if asset && response.status().as_u16() < 400 {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
     response
         .headers_mut()
         .entry("cache-control")
-        .or_insert(HeaderValue::from_static(cache));
+        .or_insert(HeaderValue::from_static("no-store"));
     for (name, value) in [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
-        // Code and data load only from this origin; account pictures may be remote.
-        // Inline styles stay allowed because the dialog components inject them.
+        // Nothing here is a page. The website sets its own policy in web/server/site.ts.
         (
             "content-security-policy",
-            "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; \
-             object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         ),
     ] {
         response
@@ -99,10 +106,6 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
             (k == name).then(|| v.to_owned())
         })
 }
-/// Whether to serve the app or the landing page. Not a check: the API verifies the session itself.
-pub fn has_session(headers: &HeaderMap) -> bool {
-    cookie(headers, "sc_session").is_some_and(|token| !token.is_empty())
-}
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers
         .get("authorization")?
@@ -121,7 +124,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
     format!(
         "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{}",
-        if app.config.public_url.starts_with("https://") {
+        if app.config.backend_url.starts_with("https://") {
             "; Secure"
         } else {
             ""
@@ -131,8 +134,12 @@ fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
 #[derive(Clone)]
 pub struct Actor {
     pub uuid: String,
+    /// Only complete for `/v1/me`. Everything else needs to know who asks, not what they are called.
     pub profile: Value,
 }
+/// How long a person's own name and time zone stand before Accounts is asked again. Whether they may
+/// still come in is asked on every request.
+const OWN_PROFILE_SECONDS: i64 = 60;
 // This cache is shared by address books. Never put consented private profile fields in it.
 pub fn public_profile(profile: &Value) -> Value {
     let mut result = serde_json::Map::new();
@@ -143,18 +150,20 @@ pub fn public_profile(profile: &Value) -> Value {
     }
     Value::Object(result)
 }
-/// Every request passes through here, so an unchanged identity is written at most every 30 seconds.
+/// Saves what Accounts says about one person. If nothing changed, it is written at most every 30 seconds.
+/// With a time zone, it is their own profile.
 pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     let uuid = string(profile, "uuid")?;
     let id = string(profile, "id")?;
     let tz = profile["timezone"].as_str().unwrap_or("UTC");
     sqlx::query(
-        "WITH saved AS (INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) \
-         VALUES($1,$2,$3,$4,$5) \
+        "WITH saved AS (INSERT INTO identities(uuid,public_id,profile,timezone,updated_at,synced_at) \
+         VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN $5 ELSE 0 END) \
          ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,updated_at=$5,\
-         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END \
+         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END,\
+         synced_at=CASE WHEN $6 THEN $5 ELSE identities.synced_at END \
          WHERE identities.updated_at<$5-30 OR identities.public_id<>$2 OR identities.profile<>$3 \
-         OR ($6 AND identities.timezone<>$4)) \
+         OR ($6 AND (identities.timezone<>$4 OR identities.synced_at<$5-30))) \
          INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING",
     )
     .bind(uuid)
@@ -167,24 +176,35 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     .await?;
     Ok(())
 }
-/// Bind live access and userinfo to the same permanent owner before writing any profile data.
-pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
-    // Asked together to save a round trip, but nothing is read from userinfo until the token checks out.
-    let accounts = app.app();
-    let (live, info) = tokio::join!(
-        accounts.introspect(access_token),
-        accounts.userinfo(access_token)
-    );
-    let live = live?;
+/// Whether Accounts said who this person is within the last minute. `own`: from their own sign-in.
+async fn known(app: &App, uuid: &str, own: bool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM identities \
+         WHERE uuid=$1 AND CASE WHEN $2 THEN synced_at ELSE updated_at END>$3)",
+    )
+    .bind(uuid)
+    .bind(own)
+    .bind(now() - OWN_PROFILE_SECONDS)
+    .fetch_one(&app.db)
+    .await?)
+}
+/// Whose access token this is. Accounts checks the token every time.
+async fn access_owner(app: &App, access_token: &str) -> Result<String> {
+    let live = app.app().introspect(access_token).await?;
     if !live.active
         || live.token_type.as_deref() != Some("access_token")
         || live.client_id.as_deref() != Some(&app.config.app_id)
-        || live.sub.as_deref().is_none_or(str::is_empty)
     {
         return Err(invalid_access());
     }
-    let info = info?;
-    if live.sub.as_deref() != Some(info.account.uuid.as_str()) {
+    live.sub
+        .filter(|sub| !sub.is_empty())
+        .ok_or_else(invalid_access)
+}
+/// Bind live access and userinfo to the same permanent owner before writing any profile data.
+async fn own_profile(app: &App, access_token: &str, owner: &str) -> Result<Value> {
+    let info = app.app().userinfo(access_token).await?;
+    if info.account.uuid != owner {
         return Err(invalid_access());
     }
     let timezone = info
@@ -204,17 +224,74 @@ fn invalid_access() -> Error {
         "An active Accounts access token issued for Contacts is required.",
     )
 }
+fn public_id(id: &str) -> bool {
+    id.starts_with("c:") || id.starts_with("si:")
+}
+fn check_id(id: &str) -> Result<()> {
+    let legacy = (3..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    if public_id(id) || legacy || uuid::Uuid::parse_str(id).is_ok() {
+        Ok(())
+    } else {
+        Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."))
+    }
+}
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
-    let id = id.trim();
-    let mut p = if id.starts_with("c:") || id.starts_with("si:") {
+    let person = found(app, id.trim()).await?;
+    identity(app, &person).await?;
+    Ok(person)
+}
+async fn found(app: &App, id: &str) -> Result<Value> {
+    check_id(id)?;
+    let account = if public_id(id) {
         app.app().lookup_by_id(id).await?
     } else {
-        let legacy = (3..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
-        if uuid::Uuid::parse_str(id).is_err() && !legacy {
-            return Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."));
-        }
         app.app().lookup(id).await?
     };
+    person(app, account).await
+}
+/// Asks Accounts about many people, 16 at a time, and saves all in one go. Each answer is what
+/// [`resolve`] says about that ID, in the same order.
+///
+/// The next Accounts package has `lookup_many`, one request for every 100 people. Then it goes in here.
+pub async fn resolve_many(app: &App, ids: &[&str]) -> Result<Vec<Result<Value>>> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(16));
+    let mut people = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (app, slots, id) = (app.clone(), slots.clone(), id.trim().to_owned());
+        people.push(tokio::spawn(async move {
+            let _slot = slots.acquire_owned().await.map_err(|_| internal())?;
+            found(&app, &id).await
+        }));
+    }
+    let mut answers = Vec::with_capacity(ids.len());
+    for person in people {
+        answers.push(person.await.unwrap_or_else(|_| Err(internal())));
+    }
+    let found: Vec<Value> = answers
+        .iter()
+        .flatten()
+        .map(|p| json!({"uuid":p["uuid"],"id":p["id"],"profile":public_profile(p)}))
+        .collect();
+    if found.is_empty() {
+        return Ok(answers);
+    }
+    // In a fixed order, or two of these at the same moment could wait for each other.
+    sqlx::query(
+        "WITH found AS (SELECT DISTINCT ON (uuid) * \
+         FROM jsonb_to_recordset($1) p(uuid text,id text,profile jsonb) ORDER BY uuid),\
+         saved AS (INSERT INTO identities(uuid,public_id,profile,updated_at) \
+         SELECT uuid,id,profile,$2 FROM found ORDER BY uuid \
+         ON CONFLICT(uuid) DO UPDATE SET public_id=excluded.public_id,profile=excluded.profile,updated_at=$2) \
+         INSERT INTO settings(owner) SELECT uuid FROM found ORDER BY uuid ON CONFLICT DO NOTHING",
+    )
+    .bind(Value::Array(found))
+    .bind(now())
+    .execute(&app.db)
+    .await?;
+    Ok(answers)
+}
+/// What Contacts may show of an account that Accounts found.
+async fn person(app: &App, mut p: AccountSummary) -> Result<Value> {
     if p.status == "deleted" || p.id.is_empty() {
         return Err(Error::new(
             404,
@@ -240,54 +317,86 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
             Err(error) => return Err(error.into()),
         }
     }
-    let v = serde_json::to_value(p).map_err(|_| internal())?;
-    identity(app, &v).await?;
-    Ok(v)
+    serde_json::to_value(p).map_err(|_| internal())
+}
+// No database connection may be held while Accounts answers: a few people signing in while it is slow
+// would take all of them. So two copies can ask for the same thing at the same moment. They send the
+// same key, and Accounts tells the second one that the first is still being answered.
+fn in_progress(e: &silicon_accounts_client::Error) -> bool {
+    e.is_code("exchange_in_progress") || e.is_code("refresh_in_progress")
+}
+const AGAIN: Duration = Duration::from_millis(250);
+/// The tokens for a code or a short-lived token. With the same key, everyone gets the same ones.
+async fn exchange<F>(mut ask: impl FnMut() -> F) -> Result<Value>
+where
+    F: Future<Output = silicon_accounts_client::Result<TokenResponse>>,
+{
+    for _ in 0..40 {
+        match ask().await {
+            Err(e) if in_progress(&e) => tokio::time::sleep(AGAIN).await,
+            answer => return serde_json::to_value(answer?).map_err(|_| internal()),
+        }
+    }
+    Err(refresh_pending())
+}
+fn refresh_pending() -> Error {
+    Error::new(
+        503,
+        "refresh_pending",
+        "Your session is recovering. Please retry.",
+    )
 }
 pub async fn tokens(app: &App, session_hash: &str) -> Result<Value> {
-    let mut tx = app.db.begin().await?;
-    let row =
-        sqlx::query("SELECT tokens,expires_at,revoked FROM sessions WHERE hash=$1 FOR UPDATE")
-            .bind(session_hash)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
-    if row.get::<bool, _>("revoked") {
-        return Err(Error::new(
-            401,
-            "session_expired",
-            "Sign in again to continue.",
-        ));
-    }
-    let mut v = app.unseal(row.get("tokens"))?;
-    let mut expires = row.get::<i64, _>("expires_at");
-    for _ in 0..3 {
-        if expires > now() + 60 {
+    let issuer = &app.discovery().await?.issuer;
+    let accounts = app.app();
+    let mut refreshes = 0;
+    for _ in 0..40 {
+        let row =
+            sqlx::query("SELECT tokens,expires_at,revoked,issuer FROM sessions WHERE hash=$1")
+                .bind(session_hash)
+                .fetch_optional(&app.db)
+                .await?
+                .ok_or_else(|| {
+                    Error::new(401, "sign_in_required", "Sign in to Silicon Contacts.")
+                })?;
+        // Another Accounts must never see the tokens of the one that issued them.
+        if row.get::<bool, _>("revoked") || row.get::<String, _>("issuer") != *issuer {
+            return Err(Error::new(
+                401,
+                "session_expired",
+                "Sign in again to continue.",
+            ));
+        }
+        let saved: String = row.get("tokens");
+        let expires: i64 = row.get("expires_at");
+        let v = app.unseal(&saved)?;
+        if expires > now() + 60 || (refreshes == 3 && expires > now()) {
+            return Ok(v);
+        }
+        if refreshes == 3 {
             break;
         }
         let refresh = string(&v, "refresh_token")?;
-        let response = app
-            .app()
-            .refresh_with_key(refresh, &format!("contacts-refresh:{}", hash(refresh)))
-            .await?;
-        v = serde_json::to_value(response).map_err(|_| internal())?;
-        expires = expiry(&v);
-        sqlx::query("UPDATE sessions SET tokens=$2,expires_at=$3 WHERE hash=$1")
+        let key = format!("contacts-refresh:{}", hash(refresh));
+        let fresh = match accounts.refresh_with_key(refresh, &key).await {
+            // Someone else is refreshing this sign-in, and saves it in a moment.
+            Err(e) if in_progress(&e) => {
+                tokio::time::sleep(AGAIN).await;
+                continue;
+            }
+            fresh => serde_json::to_value(fresh?).map_err(|_| internal())?,
+        };
+        refreshes += 1;
+        // Only the first to come back saves. The others got the same tokens.
+        sqlx::query("UPDATE sessions SET tokens=$2,expires_at=$3 WHERE hash=$1 AND tokens=$4")
             .bind(session_hash)
-            .bind(app.seal(&v)?)
-            .bind(expires)
-            .execute(&mut *tx)
+            .bind(app.seal(&fresh)?)
+            .bind(expiry(&fresh))
+            .bind(&saved)
+            .execute(&app.db)
             .await?;
     }
-    tx.commit().await?;
-    if expires <= now() {
-        return Err(Error::new(
-            503,
-            "refresh_pending",
-            "Your session is recovering. Please retry.",
-        ));
-    }
-    Ok(v)
+    Err(refresh_pending())
 }
 fn expiry(v: &Value) -> i64 {
     v["access_token_expires_at"]
@@ -297,10 +406,11 @@ fn expiry(v: &Value) -> i64 {
         .unwrap_or(now() + v["expires_in"].as_i64().unwrap_or(0))
 }
 pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
-    if h.get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Developer "))
-    {
+    caller(app, h, scope, false).await
+}
+/// Who sends this request. `whole`: with everything Accounts says about them now.
+async fn caller(app: &App, h: &HeaderMap, scope: &str, whole: bool) -> Result<Actor> {
+    if crate::developer::connection_used(h) {
         if !matches!(scope, "contacts.read" | "contacts.write") {
             return Err(Error::new(
                 403,
@@ -328,7 +438,11 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
                         "A user verification proof is required.",
                     )
                 })?;
-                let profile = resolve(app, &user.uuid).await?;
+                let profile = if !whole && known(app, &user.uuid, false).await? {
+                    Value::Null
+                } else {
+                    resolve(app, &user.uuid).await?
+                };
                 return Ok(Actor {
                     uuid: user.uuid,
                     profile,
@@ -352,33 +466,36 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
             .fetch_one(&app.db)
             .await?;
         if !local {
-            return access_actor(app, &token).await;
+            return access_actor(app, &token, whole).await;
         }
         if foreign_origin(app, h) {
             return Err(invalid_origin());
         }
     }
     let value = tokens(app, &session_hash).await?;
-    access_actor(app, string(&value, "access_token")?).await
+    access_actor(app, string(&value, "access_token")?, whole).await
 }
-async fn access_actor(app: &App, access: &str) -> Result<Actor> {
-    let profile = sync_identity(app, access).await?;
-    Ok(Actor {
-        uuid: string(&profile, "uuid")?.into(),
-        profile,
-    })
+pub async fn access_actor(app: &App, access: &str, whole: bool) -> Result<Actor> {
+    let uuid = access_owner(app, access).await?;
+    let profile = if !whole && known(app, &uuid, true).await? {
+        Value::Null
+    } else {
+        own_profile(app, access, &uuid).await?
+    };
+    Ok(Actor { uuid, profile })
 }
 async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
-    let profile = sync_identity(app, string(v, "access_token")?).await?;
+    let owner = access_actor(app, string(v, "access_token")?, true).await?;
     sqlx::query(
-        "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES($1,$2,$3,$4,$5) \
-         ON CONFLICT(hash) DO NOTHING",
+        "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at,issuer) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(hash) DO NOTHING",
     )
     .bind(hash(token))
-    .bind(string(&profile, "uuid")?)
+    .bind(&owner.uuid)
     .bind(app.seal(v)?)
     .bind(now())
     .bind(expiry(v))
+    .bind(&app.discovery().await?.issuer)
     .execute(&app.db)
     .await?;
     let revoked: bool = sqlx::query_scalar("SELECT revoked FROM sessions WHERE hash=$1")
@@ -410,16 +527,13 @@ async fn start(
     .bind(now())
     .execute(&app.db)
     .await?;
-    let mut url = url::Url::parse(&format!(
-        "{}/authorize",
-        app.config.accounts_url.trim_end_matches('/')
-    ))
-    .map_err(|_| internal())?;
+    let page = &app.discovery().await?.authorization_endpoint;
+    let mut url = url::Url::parse(page).map_err(|_| internal())?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", app.config.app_id.as_str()),
         (
             "redirect_uri",
-            &format!("{}/auth/callback", app.config.public_url),
+            &format!("{}/auth/callback", app.config.backend_url),
         ),
         ("response_type", "code"),
         ("scope", "profile timezone"),
@@ -457,16 +571,12 @@ async fn callback(
             "This sign-in belongs to another browser. Restart sign-in.",
         ));
     }
-    let mut tx = app.db.begin().await?;
-    let row =
-        sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2 FOR UPDATE")
-            .bind(hash(state))
-            .bind(now() - SIGN_IN_SECONDS)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| {
-                Error::new(400, "expired_state", "This sign-in expired. Start again.")
-            })?;
+    let row = sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2")
+        .bind(hash(state))
+        .bind(now() - SIGN_IN_SECONDS)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or_else(|| Error::new(400, "expired_state", "This sign-in expired. Start again."))?;
     let saved = app.unseal(row.get("session_token"))?;
     let token = string(&saved, "token")?;
     if !row.get::<bool, _>("finished") {
@@ -478,28 +588,22 @@ async fn callback(
             )
         })?;
         let verifier = app.unseal(row.get("verifier"))?;
-        let response = app
-            .app()
-            .exchange_code_with_key(
-                code,
-                &format!("{}/auth/callback", app.config.public_url),
-                Some(string(&verifier, "verifier")?),
-                &format!("contacts-code:{}", hash(code)),
-            )
-            .await?;
-        store_session(
-            &app,
-            token,
-            &serde_json::to_value(response).map_err(|_| internal())?,
-        )
-        .await?;
+        let verifier = string(&verifier, "verifier")?;
+        let address = format!("{}/auth/callback", app.config.backend_url);
+        let key = format!("contacts-code:{}", hash(code));
+        let accounts = app.app();
+        let tokens =
+            exchange(|| accounts.exchange_code_with_key(code, &address, Some(verifier), &key))
+                .await?;
+        // Opened twice at the same moment, this runs twice and saves the same sign-in once.
+        store_session(&app, token, &tokens).await?;
         sqlx::query("UPDATE oauth_flows SET finished=true WHERE state_hash=$1")
             .bind(hash(state))
-            .execute(&mut *tx)
+            .execute(&app.db)
             .await?;
     }
-    tx.commit().await?;
-    let mut r = Redirect::to("/").into_response();
+    // The website cannot see this address's cookie, so it is told that there is one.
+    let mut r = Redirect::to(&format!("{}/api/signed-in", app.config.pages_url)).into_response();
     r.headers_mut().append(
         "set-cookie",
         set_cookie(&app, "sc_session", token, 77_760_000)
@@ -510,11 +614,9 @@ async fn callback(
 }
 async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Value>> {
     let slt = string(&body, "slt")?;
-    let response = app
-        .app()
-        .exchange_slt_with_key(slt, &format!("contacts-slt:{}", hash(slt)))
-        .await?;
-    let value = serde_json::to_value(response).map_err(|_| internal())?;
+    let key = format!("contacts-slt:{}", hash(slt));
+    let accounts = app.app();
+    let value = exchange(|| accounts.exchange_slt_with_key(slt, &key)).await?;
     // A lost CLI response recovers the same opaque session, never a second refresh-token owner.
     let token = hash(&format!("{}:{slt}", STANDARD.encode(&app.config.key)));
     store_session(&app, &token, &value).await?;
@@ -523,10 +625,13 @@ async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Val
     ))
 }
 pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
-    match actor(&app, &h, "contacts.read").await {
+    match caller(&app, &h, "contacts.read", true).await {
         Ok(a) => Ok(Json(json!({"account":a.profile,"app_id":app.config.app_id})).into_response()),
-        // A browser whose session has ended gets the landing page again once its cookie is gone.
-        Err(e) if e.status == 401 && !h.contains_key("authorization") && has_session(&h) => {
+        Err(e)
+            if e.status == 401
+                && !h.contains_key("authorization")
+                && cookie(&h, "sc_session").is_some() =>
+        {
             let mut r = e.into_response();
             r.headers_mut().insert(
                 "set-cookie",
@@ -541,7 +646,7 @@ pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
 }
 pub async fn subscribe(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let access = bearer(&h).ok_or_else(invalid_access)?;
-    let owner = access_actor(&app, access).await?;
+    let owner = access_actor(&app, access, false).await?;
     worker::register_subscription(&app, &owner.uuid, access, true).await?;
     Ok(Json(json!({"subscribed":true})))
 }

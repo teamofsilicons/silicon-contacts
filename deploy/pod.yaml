@@ -1,0 +1,45 @@
+# What the Contacts backend needs from the infrastructure. How it works: deploy/pods/README.md
+name: contacts
+group: core
+host: backend.contacts.teamofsilicons.com
+serve: ["/server", "serve"]
+migrate: ["/server", "migrate"]
+port: 8080
+needs:
+  postgres: true
+  files: []                # photos are in Postgres
+  valkey: false            # Postgres does it all
+  other: []
+env:
+  SILICON_CONTACTS_URL: The website. Only it may use the sign-in cookie, and links in notifications go there
+  SILICON_CONTACTS_BACKEND_URL: This backend's own address, where a sign-in returns to
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
+  SILICON_TING_BACKEND_URL: Where Ting answers
+  CONTACTS_APP_ID: The app ID of Contacts in Accounts
+  TING_APP_ID: The app ID of Ting in Accounts
+  CONTACTS_DB_CONNECTIONS: The most database connections of one copy
+  CONTACTS_THREADS: How many threads answer requests
+  CONTACTS_BIND: Where the program listens
+  RUST_LOG: How much it writes to the log
+secrets: [DATABASE_URL, CONTACTS_APP_SECRET, CONTACTS_ENCRYPTION_KEY]
+optional:                  # all of these have a default that is right for production
+  - SILICON_CONTACTS_URL
+  - SILICON_CONTACTS_BACKEND_URL
+  - SILICON_ACCOUNTS_BACKEND_URL
+  - SILICON_TING_BACKEND_URL
+  - CONTACTS_APP_ID
+  - TING_APP_ID
+  - CONTACTS_DB_CONNECTIONS
+  - CONTACTS_THREADS
+  - CONTACTS_BIND
+  - RUST_LOG
+calls: [accounts, ting]
+# It uses about 10 MB. The limit is for a moment with a photo of 48 megapixels: 512Mi was not enough for one.
+size: { cpu: 100m, memory: 128Mi, memory_limit: 768Mi, tmp: 16Mi }
+scale: { min: 1, max: 6, cpu_percent: 70 }
+max_request_mb: 6
+max_request_seconds: 30
+stop_seconds: 30
+live_connections: false
+jobs: []                   # reminders and notifications run inside the server, shared by all copies
+data_today: postgres on the server

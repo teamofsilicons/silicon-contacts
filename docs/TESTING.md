@@ -2,7 +2,7 @@
 
 ## Reproducible local suite
 
-GitHub runs this whole suite on every pull request and on every push to `main`: see [tests.yml](../.github/workflows/tests.yml). The check named `Tests` is green only when every part passed. It does not cover the browser and live checks further down.
+GitHub runs this whole suite, and [every test of the finished image](../deploy/pods/README.md), on every push to `main` and on every pull request that is not a draft: see [tests.yml](../.github/workflows/tests.yml). It leaves out what a change can't break: the image when only the website changed, and everything when only text changed. The check named `Tests` is green only when every part that was needed passed. It does not cover the browser and live checks further down.
 
 The tests use a real HTTP server, real PostgreSQL, compiled CLI and normal Accounts protocols. `tests/services.py` supplies synthetic Accounts/Ting servers; it does not add a bypass to Contacts. Do not point it at production.
 
@@ -15,13 +15,16 @@ pnpm build
 cd ..
 python3 tests/services.py   # terminal 1
 scripts/dev-test.sh        # terminal 2
-python3 tests/api_e2e.py    # terminal 3
+(cd web && pnpm preview)    # terminal 3
+python3 tests/api_e2e.py    # terminal 4
 CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
 The API suite truncates only the named local `contacts` database on port 5468 and resets the loopback fixtures. The scheduler test requires a database URL ending in `contacts_scheduler_test` and truncates that database. Both are disposable test databases. `contacts_live` is separate and is never reset by these suites. `CONTACTS_PG_BIN` can override the local PostgreSQL binary directory; `CONTACTS_PSQL` can override the API suite's psql executable.
+
+`bash deploy/pods/two-copies.sh` checks that several copies of the backend work as one. It needs only Docker. `deploy/pods/api-test.sh` runs the API test below against two copies of the finished image. See [pods](../deploy/pods/README.md).
 
 Coverage includes authentication, CSRF, identity stability, private contact and profile data, trust bounds, yearless/datable birthdays, photo ownership, sender/recipient history isolation, visible-vs-explicit read semantics, all mute/block permutations, one-way saves, concurrent idempotency, OBO read/write/receiver/revocation, notification outage/retry, refresh recovery including expired successors, logout replay, pagination, CLI stdin sign-in, private files and normalized image upload/download. It also covers the content security policy on deep links, ID trimming, honest contact-removal results, an undeliverable outbox row not blocking later notifications, sign-out after Accounts has ended the session, purging abandoned sign-ins, and CLI path-injection and rejected-input reporting.
 
@@ -31,7 +34,7 @@ The database-backed scheduler test advances injected time across midnight and 20
 
 ## Browser acceptance
 
-Use the synthetic browser at http://127.0.0.1:8798 after the API suite. Sign in as Alice. Test at desktop width and 390×844:
+Use the synthetic browser at http://contacts.localhost:8799 after the API suite. The pages and the backend (http://backend.contacts.localhost:8798) are two addresses of one site there, as in production, so cookies and cross-origin rules behave the same. Sign in as Alice. Test at desktop width and 390×844:
 
 1. Add and edit a contact by current ID. Set name, note, email, phone, birthday, trust and photo. Reload and inspect persistence.
 2. Use search and all four filters, including a filter with no results.

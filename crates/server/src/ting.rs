@@ -72,7 +72,7 @@ pub fn prepare(
         payload["notification"] = json!({
             "type":type_name(&app.config.app_id,kind)?,"for":recipient,
             "key":key,"data":data,
-            "metadata":{"url":format!("{}/inbox",app.config.public_url)}
+            "metadata":{"url":format!("{}/inbox",app.config.pages_url)}
         });
         if let Some(session_id) = session_id {
             payload["notification"]["session_id"] = session_id;

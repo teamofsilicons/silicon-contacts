@@ -7,11 +7,16 @@ use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
-/// How long a listed name and picture stand before Accounts is asked again.
-const PROFILE_SECONDS: i64 = 60;
+/// A big picture takes much memory while it is opened, so a copy opens one at a time.
+static PHOTO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// How long a listed name and picture stand before Accounts is asked again. All people who use Contacts
+/// share the 600 accounts a minute that Contacts may ask about.
+const PROFILE_SECONDS: i64 = 600;
+/// The most people one `POST /v1/lookup` asks for.
+const PEOPLE: usize = 100;
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/v1/lookup", get(lookup))
+        .route("/v1/lookup", get(lookup).post(people))
         .route("/v1/contacts", get(contacts).post(save_contact))
         .route(
             "/v1/contacts/{id}",
@@ -104,8 +109,102 @@ async fn lookup(
         auth::resolve(&app, q.q.as_deref().unwrap_or("")).await?,
     ))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct People {
+    ids: Vec<String>,
+}
+/// Up to 100 people in one call: who each of them is, what the caller saved about them, and whether they
+/// are muted or blocked. The answers have the order of the IDs, and one that cannot be found fails alone.
+/// As in lists, the name of a UUID can be ten minutes old. A `c:id` or `si:id` can move to another
+/// account, so Accounts is always asked who has it now.
+async fn people(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(People { ids }): Json<People>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    if !(1..=PEOPLE).contains(&ids.len()) {
+        return Err(Error::new(
+            422,
+            "invalid_ids",
+            "List between 1 and 100 IDs.",
+        ));
+    }
+    let ids: Vec<&str> = ids.iter().map(|id| id.trim()).collect();
+    let remembered: HashMap<String, Value> =
+        sqlx::query("SELECT uuid,profile FROM identities WHERE uuid=ANY($1) AND updated_at>$2")
+            .bind(&ids)
+            .bind(now() - PROFILE_SECONDS)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("uuid"), saved_profile(r)))
+            .collect();
+    let unknown: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !remembered.contains_key(*id))
+        .collect();
+    let mut asked = auth::resolve_many(&app, &unknown).await?.into_iter();
+    let found: Vec<Result<Value>> = ids
+        .iter()
+        .map(|id| match remembered.get(*id) {
+            Some(profile) => Ok(profile.clone()),
+            None => {
+                let answer = asked.next().unwrap_or_else(|| Err(internal()))?;
+                Ok(auth::public_profile(&answer))
+            }
+        })
+        .collect();
+    let uuids: Vec<&str> = found
+        .iter()
+        .flatten()
+        .filter_map(|account| account["uuid"].as_str())
+        .collect();
+    let saved: HashMap<String, Value> =
+        sqlx::query(concat!(contact_select!(), "c.owner=$1 AND c.peer=ANY($2)"))
+            .bind(&a.uuid)
+            .bind(&uuids)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("peer"), contact_json(r)))
+            .collect();
+    let rules: HashMap<String, (bool, bool)> = if developer::connection_used(&h) {
+        HashMap::new()
+    } else {
+        sqlx::query("SELECT peer,muted,blocked FROM relationships WHERE owner=$1 AND peer=ANY($2)")
+            .bind(&a.uuid)
+            .bind(&uuids)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("peer"), (r.get("muted"), r.get("blocked"))))
+            .collect()
+    };
+    let items: Vec<Value> = ids
+        .iter()
+        .zip(found)
+        .map(|(id, account)| match account {
+            Ok(account) => {
+                let uuid = account["uuid"].as_str().unwrap_or_default();
+                let contact = saved.get(uuid);
+                let mut item = json!({"query":id,"account":account,"contact":contact});
+                if !developer::connection_used(&h) {
+                    let (muted, blocked) = rules.get(uuid).copied().unwrap_or_default();
+                    item["muted"] = muted.into();
+                    item["blocked"] = blocked.into();
+                }
+                item
+            }
+            Err(e) => json!({"query":id,"error":{"code":e.code,"message":e.message}}),
+        })
+        .collect();
+    Ok(Json(json!({"items":items})))
+}
 
-/// Asks Accounts, all at once, about the listed accounts not asked about in the last minute.
+/// Asks Accounts about the listed accounts that it was not asked about in the last ten minutes.
 /// One that cannot be refreshed is left out, and keeps its saved profile.
 async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
     let stale: HashSet<String> = rows
@@ -113,19 +212,34 @@ async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
         .filter(|r| r.get::<i64, _>("refreshed_at") < now() - PROFILE_SECONDS)
         .filter_map(|r| Some(r.get::<Value, _>("profile")["uuid"].as_str()?.to_owned()))
         .collect();
-    let slots = Arc::new(tokio::sync::Semaphore::new(16));
-    let mut lookups = tokio::task::JoinSet::new();
-    for uuid in stale {
-        let (app, slots) = (app.clone(), slots.clone());
-        lookups.spawn(async move {
-            let _slot = slots.acquire_owned().await.ok()?;
-            Some((uuid.clone(), auth::resolve(&app, &uuid).await.ok()?))
-        });
+    if stale.is_empty() {
+        return HashMap::new();
     }
-    lookups.join_all().await.into_iter().flatten().collect()
+    let stale: Vec<&str> = stale.iter().map(String::as_str).collect();
+    let found = auth::resolve_many(app, &stale).await.unwrap_or_default();
+    stale
+        .iter()
+        .zip(found)
+        .filter_map(|(uuid, profile)| Some((uuid.to_string(), profile.ok()?)))
+        .collect()
+}
+/// Photos uploaded to Accounts moved to its backend address. A profile keeps the old link until it is
+/// saved again, which the mute and block list and closed accounts never do. Other links stay.
+fn moved_photo(mut profile: Value) -> Value {
+    let moved = profile["pfp_url"]
+        .as_str()
+        .and_then(|link| link.strip_prefix("https://accounts.teamofsilicons.com/v1/photos/"))
+        .map(|photo| format!("{}/v1/photos/{photo}", endpoints::ACCOUNTS_BACKEND.default));
+    if let Some(link) = moved {
+        profile["pfp_url"] = link.into();
+    }
+    profile
+}
+fn saved_profile(r: &PgRow) -> Value {
+    moved_photo(r.get("profile"))
 }
 fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
-    let saved: Value = r.get("profile");
+    let saved = saved_profile(r);
     saved["uuid"]
         .as_str()
         .and_then(|uuid| refreshed.get(uuid).cloned())
@@ -134,7 +248,7 @@ fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
 fn contact_json(r: &PgRow) -> Value {
     json!({
         "uuid": r.get::<String, _>("peer"),
-        "account": r.get::<Value, _>("profile"),
+        "account": saved_profile(r),
         "name": r.get::<String, _>("name"),
         "note": r.get::<String, _>("note"),
         "photo_id": r.get::<Option<String>, _>("photo_id"),
@@ -383,7 +497,7 @@ async fn relationships(State(app): State<App>, h: HeaderMap) -> Result<Json<Valu
         .map(|r| {
             json!({
                 "uuid": r.get::<String, _>("peer"),
-                "account": r.get::<Value, _>("profile"),
+                "account": saved_profile(r),
                 "name": r.get::<Option<String>, _>("name"),
                 "muted": r.get::<bool, _>("muted"),
                 "blocked": r.get::<bool, _>("blocked"),
@@ -863,8 +977,10 @@ async fn upload_photo(
             "Choose an image under 5 MB.",
         ));
     }
+    let turn = PHOTO.acquire().await.map_err(|_| internal())?;
     // Decoding is CPU-bound and can allocate a full-size bitmap: keep it off the async workers.
     let data = tokio::task::spawn_blocking(move || {
+        let _until_closed = turn; // Also when the sender has gone away meanwhile.
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| internal())?;
@@ -912,4 +1028,33 @@ async fn photo(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
         bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_uploaded_accounts_photos_get_the_new_address() {
+        let old = "https://accounts.teamofsilicons.com";
+        for (saved, shown) in [
+            (
+                json!(format!("{old}/v1/photos/a.png?v=2")),
+                json!("https://backend.accounts.teamofsilicons.com/v1/photos/a.png?v=2"),
+            ),
+            (
+                json!(format!("{old}/other/a.png")),
+                json!(format!("{old}/other/a.png")),
+            ),
+            (
+                json!("https://example.test/v1/photos/a.png"),
+                json!("https://example.test/v1/photos/a.png"),
+            ),
+            (json!(""), json!("")),
+            (json!(null), json!(null)),
+        ] {
+            let profile = moved_photo(json!({"uuid":"a","pfp_url":saved}));
+            assert_eq!(profile, json!({"uuid":"a","pfp_url":shown}));
+        }
+        assert_eq!(moved_photo(json!({"uuid":"a"})), json!({"uuid":"a"}));
+    }
 }

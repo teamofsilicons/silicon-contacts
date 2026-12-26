@@ -1,0 +1,3 @@
+# Our own package, published less than a day before it was taken; only this version. Can go with the next update.
+minimumReleaseAgeExclude:
+  - '@teamofsilicons/silicon-ui@0.10.0'

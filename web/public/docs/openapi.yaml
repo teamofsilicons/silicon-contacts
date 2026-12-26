@@ -7,7 +7,7 @@ info:
     name: Team of Silicons
     email: hello@teamofsilicons.com
 servers:
-  - url: https://contacts.teamofsilicons.com/v1
+  - url: https://backend.contacts.teamofsilicons.com/v1
 externalDocs:
   description: Interface sign-in, examples, notification delivery and retries
   url: https://contacts.teamofsilicons.com/docs/api.md
@@ -42,6 +42,36 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Account' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: lookupPeople
+      summary: Get up to 100 people at once, with what the owner saved about them
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  description: UUIDs, c:ids and si:ids, mixed
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string }
+              additionalProperties: false
+            example: { ids: ['22222222-2222-4222-8222-222222222222', 'c:eve'] }
+      responses:
+        '200':
+          description: One answer for each ID, in the same order. An ID that cannot be found has an error and fails alone.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Person' } }
         default: { $ref: '#/components/responses/Error' }
   /contacts:
     get:
@@ -474,6 +504,30 @@ components:
         trust: { type: integer, minimum: 1, maximum: 255 }
         muted: { type: boolean }
         blocked: { type: boolean }
+    Person:
+      oneOf:
+        - type: object
+          required: [query, account, contact]
+          properties:
+            query: { type: string, description: The ID as it was sent }
+            account: { $ref: '#/components/schemas/Account' }
+            contact:
+              description: The saved contact, or null
+              oneOf:
+                - { $ref: '#/components/schemas/Contact' }
+                - { type: 'null' }
+            muted: { type: boolean, description: Left out for the developer portal }
+            blocked: { type: boolean, description: Left out for the developer portal }
+        - type: object
+          required: [query, error]
+          properties:
+            query: { type: string }
+            error:
+              type: object
+              required: [code, message]
+              properties:
+                code: { type: string, example: account_not_found }
+                message: { type: string }
     Relationship:
       type: object
       required: [uuid, account, name, muted, blocked]

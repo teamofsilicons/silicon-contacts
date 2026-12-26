@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Switch } from "@teamofsilicons/silicon-ui/switch";
 import { ChevronRight } from "lucide-react";
-import type { Account, Contact } from "./api";
+import { at, type Account, type Contact } from "./api";
 
 export type Confirmation = {
   title: string;
@@ -62,7 +62,7 @@ export function Avatar({
   size?: "small" | "large";
 }) {
   const [failed, setFailed] = useState<string[]>([]);
-  const src = [photo && `/v1/photos/${photo}`, account.pfp_url].find(
+  const src = [photo && `${at.backend}/v1/photos/${photo}`, account.pfp_url].find(
     (source) => source && !failed.includes(source),
   );
   useEffect(() => setFailed([]), [photo, account.pfp_url]);

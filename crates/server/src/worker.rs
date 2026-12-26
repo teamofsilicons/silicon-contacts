@@ -2,17 +2,22 @@ use super::*;
 use chrono::{Datelike, Timelike};
 use silicon_accounts_client::types::{IssueAppVerification, IssueUserVerification};
 use sqlx::{Postgres, Transaction, postgres::PgRow};
+/// Every copy runs this. Each waiting notification is taken by one of them, and so is each round of
+/// reminders. A copy that has to stop finishes what it started and leaves the rest to the others.
 pub async fn run(app: App) {
     let mut catalog = false;
-    let mut next_schedule = 0;
-    loop {
+    while !app.stopping() {
         if !catalog {
             match register(&app).await {
                 Ok(()) => catalog = true,
                 Err(e) => tracing::warn!(code=%e.code,"Ting catalog registration will retry"),
             }
         }
-        if now() >= next_schedule {
+        let turn = turn(&app).await.unwrap_or_else(|e| {
+            tracing::warn!(code=%e.code,"Reminder round will retry");
+            false
+        });
+        if turn {
             if let Err(e) = enroll(&app).await {
                 tracing::warn!(code=%e.code,"Ting subscription scan will retry");
             }
@@ -27,13 +32,25 @@ pub async fn run(app: App) {
             {
                 tracing::warn!(error=%e,"Expired sign-in cleanup will retry");
             }
-            next_schedule = now() + 30;
         }
         if catalog && let Err(e) = deliver(&app).await {
             tracing::warn!(code=%e.code,"Notification delivery will retry");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+            () = app.stopped() => {}
+        }
     }
+}
+/// Whether the next round of reminders is this copy's. There is one every 30 seconds, whoever takes it.
+async fn turn(app: &App) -> Result<bool> {
+    let taken = sqlx::query(
+        "INSERT INTO timed_work(name,next_at) VALUES('reminders',now()+interval '30 seconds') \
+         ON CONFLICT(name) DO UPDATE SET next_at=excluded.next_at WHERE timed_work.next_at<=now()",
+    )
+    .execute(&app.db)
+    .await?;
+    Ok(taken.rows_affected() > 0)
 }
 pub(crate) async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
     let p = app
@@ -75,16 +92,21 @@ async fn register(app: &App) -> Result<()> {
     Ok(())
 }
 async fn enroll(app: &App) -> Result<()> {
+    let issuer = &app.discovery().await?.issuer;
     let rows = sqlx::query(
         "SELECT DISTINCT ON(s.owner) s.hash,s.owner FROM sessions s \
          LEFT JOIN subscriptions t ON t.owner=s.owner \
-         WHERE NOT s.revoked AND (t.owner IS NULL OR t.registered_at<$1) \
+         WHERE NOT s.revoked AND s.issuer=$2 AND (t.owner IS NULL OR t.registered_at<$1) \
          ORDER BY s.owner,s.created_at DESC",
     )
     .bind(now() - 3600)
+    .bind(issuer)
     .fetch_all(&app.db)
     .await?;
     for r in rows {
+        if app.stopping() {
+            break;
+        }
         let owner: String = r.get("owner");
         let session_hash: String = r.get("hash");
         if let Err(e) = subscribe(app, &owner, &session_hash).await {
@@ -96,7 +118,7 @@ async fn enroll(app: &App) -> Result<()> {
 async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
     let v = auth::tokens(app, session_hash).await?;
     let token = string(&v, "access_token")?;
-    auth::sync_identity(app, token).await?;
+    auth::access_actor(app, token, false).await?;
     register_subscription(app, owner, token, false).await
 }
 pub(crate) async fn register_subscription(
@@ -152,6 +174,9 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
     .fetch_all(&app.db)
     .await?;
     for owner in owners {
+        if app.stopping() {
+            break;
+        }
         let id: String = owner.get("uuid");
         let tz = owner
             .get::<String, _>("timezone")
@@ -229,6 +254,9 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
 }
 async fn deliver(app: &App) -> Result<()> {
     for _ in 0..20 {
+        if app.stopping() {
+            break;
+        }
         let mut tx = app.db.begin().await?;
         let Some(row) = sqlx::query(
             "SELECT * FROM outbox WHERE status='pending' AND next_at<=$1 \
@@ -425,16 +453,18 @@ mod tests {
         let app = App {
             db,
             accounts: AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+            discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
                 app_id: "silicon-contacts".into(),
                 app_secret: "test".into(),
-                public_url: "http://localhost".into(),
-                accounts_url: "http://127.0.0.1:8797".into(),
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
                 ting_url: "http://127.0.0.1:8797".into(),
                 ting_app: "ting".into(),
                 key: vec![0; 32],
             }),
+            stopping: watch::channel(false).1,
         };
         for (id, tz) in [
             ("owner", "Asia/Kolkata"),
@@ -448,7 +478,7 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at) VALUES('owner','owner','test',0,0)").execute(&app.db).await.unwrap();
+        sqlx::query("INSERT INTO sessions(hash,owner,tokens,created_at,expires_at,issuer) VALUES('owner','owner','test',0,0,'test')").execute(&app.db).await.unwrap();
         // The New York owner uses Contacts only through an interface.
         sqlx::query("INSERT INTO subscriptions(owner,registered_at,interface_enabled) VALUES('new-york',0,true)").execute(&app.db).await.unwrap();
         sqlx::query("INSERT INTO contacts(owner,peer,name,birthday_month,birthday_day,birthday_year,created_at,updated_at) VALUES('owner','peer','Buddy',11,6,2000,0,0)").execute(&app.db).await.unwrap();

@@ -5,6 +5,12 @@ from pathlib import Path
 from urllib.parse import urlsplit, unquote
 from urllib.request import urlopen
 
+def backend_host(url):
+    """The name this host answers to. Pages are on Vercel, never here."""
+    match=re.fullmatch(r'https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)',url)
+    if not match:raise ValueError('--backend-url must be an https address without a path')
+    return match[1]
+
 def run(*args, **kw):
     kw.setdefault('check',True)
     return subprocess.run(args,**kw)
@@ -18,6 +24,7 @@ def sql(query):
 
 def install(a):
     if os.geteuid()!=0 or not re.fullmatch(r'[0-9a-f]{40}',a.revision):raise ValueError('Root and full source revision required')
+    backend_host(a.backend_url)
     if not re.fullmatch(r'[a-z0-9.-]+',a.bucket) or not re.fullmatch(r'[a-z0-9-]+',a.region):raise ValueError('Invalid bucket or region')
     digest=hashlib.sha256()
     with open(a.archive,'rb') as f:
@@ -43,7 +50,8 @@ def install(a):
     if len(base64.b64decode(secret['CONTACTS_ENCRYPTION_KEY']))!=32:raise ValueError('Invalid encryption key')
     db=urlsplit(secret['DATABASE_URL'])
     if db.scheme!='postgres' or db.hostname!='127.0.0.1' or db.path!='/contacts' or db.username!='contacts' or not db.password:raise ValueError('Expected dedicated loopback Contacts database')
-    env={**secret,'CONTACTS_APP_ID':'silicon-contacts','CONTACTS_BIND':'127.0.0.1:8798','CONTACTS_PUBLIC_URL':'https://contacts.teamofsilicons.com','CONTACTS_WEB_DIR':'/opt/contacts/current/web','ACCOUNTS_URL':'https://accounts.teamofsilicons.com','TING_URL':'https://ting.teamofsilicons.com','TING_APP_ID':'ting','RUST_LOG':'info'}
+    # Other addresses have defaults in the program. Add SILICON_<APP>_BACKEND_URL to the secret to change one.
+    env={**secret,'CONTACTS_APP_ID':'silicon-contacts','CONTACTS_BIND':'127.0.0.1:8798','SILICON_CONTACTS_BACKEND_URL':a.backend_url,'TING_APP_ID':'ting','RUST_LOG':'info'}
     def quote(value):
         if any(c in value for c in '\r\n\0'):raise ValueError('Invalid environment value')
         return '"'+value.replace('\\','\\\\').replace('"','\\"')+'"'
@@ -72,7 +80,7 @@ def install(a):
 def activate(a):
     run('install','-d','-m','755','/etc/contacts-caddy')
     write('/etc/systemd/system/contacts-api.service','''[Unit]
-Description=Silicon Contacts API and frontend
+Description=Silicon Contacts backend
 After=network-online.target postgresql.service
 Wants=network-online.target
 [Service]
@@ -80,7 +88,8 @@ User=contacts
 Group=contacts
 WorkingDirectory=/opt/contacts/current
 EnvironmentFile=/etc/contacts/api.env
-ExecStart=/opt/contacts/current/bin/contacts-api
+ExecStartPre=/opt/contacts/current/bin/contacts-api migrate
+ExecStart=/opt/contacts/current/bin/contacts-api serve
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=45
@@ -95,7 +104,7 @@ WantedBy=multi-user.target
     write('/etc/contacts-caddy/Caddyfile','''{
     email lords@teamofsilicons.com
 }
-contacts.teamofsilicons.com {
+'''+backend_host(a.backend_url)+''' {
     encode zstd gzip
     header Strict-Transport-Security "max-age=31536000"
     reverse_proxy 127.0.0.1:8798
@@ -149,7 +158,7 @@ find /var/lib/contacts/backups -name '*.dump' -mtime +3 -delete
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    for name in ['archive','sha256','revision','secret','bucket']:parser.add_argument('--'+name,required=True)
+    for name in ['archive','sha256','revision','secret','bucket','backend-url']:parser.add_argument('--'+name,required=True)
     parser.add_argument('--region',default='us-east-2');args=parser.parse_args();os.umask(0o077)
     with open('/run/lock/contacts-deploy.lock','a+') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
