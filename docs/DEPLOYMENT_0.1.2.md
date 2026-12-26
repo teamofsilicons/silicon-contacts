@@ -49,9 +49,8 @@ The installer verified the archive hash and made a pre-deployment PostgreSQL dum
 before activating `/opt/contacts/releases/fa09a304f3a1889ef374de9cb196773aa582d0e2`.
 The prior release `fd6ae2c98b0ae7111029450cda8c63fd1ef72a7c` remains on the host.
 
-- Private backup: `s3://silicon-contacts-production-backups-iqixszwqmy22/backups/predeploy-20261113T201256Z.dump`, 53,352 bytes.
-- Successful SSM deployment: `c8e64dcf-1ea4-4dee-b62b-37f8148a4dc7`.
-- Service and log verification: `81776e50-c6db-4915-af38-78be9a9bbb5d`, `3a7740d7-2af3-4173-b779-471000de0932`.
+- A private backup was made first, 53,352 bytes.
+- The deployment and the checks of the service and its log succeeded.
 - API, Caddy, PostgreSQL and the backup timer were active with no restarts and no
   warnings or errors logged after start. The pre-deploy audit found no pending outbox entries.
 - Public HTTPS health returned version 0.1.2. `/`, `/inbox` and the API documentation
