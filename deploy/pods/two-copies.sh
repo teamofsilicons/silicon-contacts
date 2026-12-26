@@ -88,7 +88,18 @@ until docker logs $n-stop 2>&1 | grep -q 'Requests are running'; do
   [ "$(docker inspect -f '{{.State.Running}}' $n-stop)" = true ] || { docker logs $n-stop; false; }
   sleep 0.1
 done
+# Nobody can save a message while this holds the table. So the crash always comes in the middle of saving.
+docker exec -e PGAPPNAME=holds $n-db psql -U contacts -qc "BEGIN; LOCK TABLE messages IN SHARE MODE; SELECT pg_sleep(60)" > /dev/null 2>&1 &
+stuck=0
+for _ in $(seq 100); do
+  stuck=$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname='contacts' AND application_name<>'holds' AND wait_event_type='Lock'")
+  [ "$stuck" -lt 2 ] || break
+  sleep 0.1
+done
+echo "$stuck requests are in the middle of saving"
+[ "$stuck" -ge 2 ]
 docker rm -f $n-1 > /dev/null # Ends it at once, without the notice of a normal stop.
+sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='holds'" > /dev/null
 copy 1
 tests=$(docker wait $n-stop)
 docker logs $n-stop
