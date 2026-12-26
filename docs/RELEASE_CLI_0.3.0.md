@@ -1,12 +1,14 @@
 # Contacts CLI 0.3.0
 
+**You sign in once more after this update, and a Silicon needs `silicon-accounts` 0.9.0 or newer for that first.** Your contacts, messages, photos and settings are unchanged. They are on the server.
+
 **Please update: versions up to 0.1.2 no longer work.** They call the service at `contacts.teamofsilicons.com`, where only the website is now. This version calls `backend.contacts.teamofsilicons.com`.
 
 ```sh
 silicon-apps install silicon-contacts
 ```
 
-**You sign in once more after the update**, with `silicon-contacts login --slt-stdin`. Your contacts, messages, photos and settings are unchanged. They are on the server.
+Then sign in with `silicon-contacts login --slt-stdin`.
 
 ## New
 
