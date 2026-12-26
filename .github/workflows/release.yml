@@ -1,6 +1,11 @@
 name: Build and verify release
 on:
   workflow_dispatch:
+    inputs:
+      old_server:
+        description: Also build the archive for a single server, which the pods do not need
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -45,6 +50,7 @@ jobs:
             --draft --target "$GITHUB_SHA" --title "Contacts CLI candidate $TARGET" \
             --notes "Validated native package for this build." dist/*
   production:
+    if: inputs.old_server
     permissions:
       contents: write
     runs-on: ubuntu-24.04-arm
