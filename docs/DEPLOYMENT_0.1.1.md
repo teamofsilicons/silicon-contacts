@@ -49,9 +49,8 @@ The installer verified the archive hash and made a pre-deployment PostgreSQL dum
 before activating `/opt/contacts/releases/fd6ae2c98b0ae7111029450cda8c63fd1ef72a7c`.
 No database migration was added in this release. The prior release remains available.
 
-- Private backup: `s3://silicon-contacts-production-backups-iqixszwqmy22/backups/predeploy-20261110T130543Z.dump`, 53,185 bytes.
-- Successful SSM deployment: `3793f056-4162-4c77-be2b-05adde3b4b08`.
-- Direct service/HTTPS verification: `4340e12d-6874-4e88-be60-5e46363a701e`.
+- A private backup was made first, 53,185 bytes.
+- The deployment and the check of the service over HTTPS succeeded.
 - API, Caddy, PostgreSQL and backup timer were active. Public HTTPS health returned
   version 0.1.1; the frontend and session documentation returned 200, and unauthenticated
   message access returned 401.
