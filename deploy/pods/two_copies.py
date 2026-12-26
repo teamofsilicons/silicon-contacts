@@ -13,9 +13,16 @@ def chunk(kind, data):
     return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
 
 
-# A picture of one red pixel.
-PNG = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-       + chunk(b'IDAT', zlib.compress(b'\0\xff\0\0')) + chunk(b'IEND', b''))
+def photo(size):
+    """The upload of a square red picture with this many pixels on each side."""
+    pack, row = zlib.compressobj(1), b'\0' + b'\xff\0\0\xff' * size
+    pixels = b''.join(pack.compress(row) for _ in range(size)) + pack.flush()
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0))
+           + chunk(b'IDAT', pixels) + chunk(b'IEND', b''))
+    return b'--x\r\nContent-Disposition: form-data; name="photo"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n' + png + b'\r\n--x--\r\n'
+
+
+PHOTO = {'Content-Type': 'multipart/form-data; boundary=x'}
 
 
 def check(condition, label):
@@ -118,6 +125,13 @@ def together():
     ok(ONE + '/v1/auth/logout', headers={**session, 'Origin': 'https://contacts.example.test'}, method='POST', body={})
     check(request(TWO + '/v1/me', headers=session)[0] == 401, 'signing out on one copy signs out on the other')
 
+    biggest = photo(8192)
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        answers = list(pool.map(lambda i: request(ONE + '/v1/photos', alice, 'POST', biggest, PHOTO), range(4)))
+    check([a[0] for a in answers] == [200] * 4, 'four of the biggest photos at once fit into the memory of one copy')
+    saved = json.loads(answers[0][2])['url']
+    check(request(TWO + saved, alice)[2][:4] == b'\x89PNG', 'a photo saved on one copy is on the other')
+
     print('== A sign-in that both copies renew at once, while Accounts is slow')
     fixture('/test/accounts', life=30)
     eve = sign_in(ONE, 'eve')
@@ -173,10 +187,10 @@ def stop():
 
     def slow_upload():
         # A photo of which the second half arrives long after the copy was told to stop.
-        body = b'--x\r\nContent-Disposition: form-data; name="photo"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n' + PNG + b'\r\n--x--\r\n'
+        body = photo(1)
         connection = http.client.HTTPConnection(ONE.removeprefix('http://'), timeout=40)
         connection.putrequest('POST', '/v1/photos')
-        for name, value in {'Authorization': 'Bearer ' + alice, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': str(len(body))}.items():
+        for name, value in {**PHOTO, 'Authorization': 'Bearer ' + alice, 'Content-Length': str(len(body))}.items():
             connection.putheader(name, value)
         connection.endheaders()
         connection.send(body[:100])
@@ -185,7 +199,7 @@ def stop():
         return connection.getresponse().status
 
     with concurrent.futures.ThreadPoolExecutor(40) as pool:
-        photo = pool.submit(slow_upload)
+        upload = pool.submit(slow_upload)
         writes = {f'stop-{i}': pool.submit(send, ONE, alice, 'si:bob', f'while stopping {i}', f'stop-{i}') for i in range(15)}
         pool.submit(balance)
         visitors = [pool.submit(visitor, n) for n in range(10)]
@@ -197,7 +211,7 @@ def stop():
             saved = {key: write.result() for key, write in writes.items()}
             check(len(saved) == 15, '15 messages that were being sent are all sent')
             fixture('/test/accounts', slow=0.2)
-            check(photo.result() == 200, 'an upload is saved that ends after the copy stopped taking new requests')
+            check(upload.result() == 200, 'an upload is saved that ends after the copy stopped taking new requests')
             time.sleep(3)
         finally:
             busy.clear()

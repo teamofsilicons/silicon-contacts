@@ -33,9 +33,9 @@ docker run -d --name $n-db --network $n -e POSTGRES_USER=contacts -e POSTGRES_HO
   postgres:17-alpine > /dev/null
 for _ in $(seq 60); do docker exec $n-db pg_isready -q -h 127.0.0.1 -U contacts && break; sleep 1; done
 
-# The server as a pod runs it: read-only disk, no administrator, no special rights, little memory.
+# The server as a pod runs it: read-only disk, no administrator, no special rights, and the memory of pod.yaml.
 settings=(
-  --network $n --read-only --tmpfs /tmp:size=16m --memory 256m --memory-swap 256m
+  --network $n --read-only --tmpfs /tmp:size=16m --memory 768m --memory-swap 768m
   --cap-drop ALL --security-opt no-new-privileges
   -e DATABASE_URL=postgres://contacts@$n-db/contacts
   -e SILICON_ACCOUNTS_BACKEND_URL=http://accounts.localhost:8797

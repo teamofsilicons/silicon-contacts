@@ -32,7 +32,8 @@ optional:                  # all of these have a default that is right for produ
   - CONTACTS_BIND
   - RUST_LOG
 calls: [accounts, ting]
-size: { cpu: 100m, memory: 128Mi, memory_limit: 256Mi, tmp: 16Mi }
+# It uses about 10 MB. The limit is for a moment with a photo of 48 megapixels: 512Mi was not enough for one.
+size: { cpu: 100m, memory: 128Mi, memory_limit: 768Mi, tmp: 16Mi }
 scale: { min: 2, max: 6, cpu_percent: 70 }
 max_request_mb: 6
 max_request_seconds: 30
