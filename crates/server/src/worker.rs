@@ -2,17 +2,22 @@ use super::*;
 use chrono::{Datelike, Timelike};
 use silicon_accounts_client::types::{IssueAppVerification, IssueUserVerification};
 use sqlx::{Postgres, Transaction, postgres::PgRow};
+/// Every copy runs this. Each waiting notification is taken by one of them, and so is each round of
+/// reminders. A copy that has to stop finishes what it started and leaves the rest to the others.
 pub async fn run(app: App) {
     let mut catalog = false;
-    let mut next_schedule = 0;
-    loop {
+    while !app.stopping() {
         if !catalog {
             match register(&app).await {
                 Ok(()) => catalog = true,
                 Err(e) => tracing::warn!(code=%e.code,"Ting catalog registration will retry"),
             }
         }
-        if now() >= next_schedule {
+        let turn = turn(&app).await.unwrap_or_else(|e| {
+            tracing::warn!(code=%e.code,"Reminder round will retry");
+            false
+        });
+        if turn {
             if let Err(e) = enroll(&app).await {
                 tracing::warn!(code=%e.code,"Ting subscription scan will retry");
             }
@@ -27,13 +32,25 @@ pub async fn run(app: App) {
             {
                 tracing::warn!(error=%e,"Expired sign-in cleanup will retry");
             }
-            next_schedule = now() + 30;
         }
         if catalog && let Err(e) = deliver(&app).await {
             tracing::warn!(code=%e.code,"Notification delivery will retry");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+            () = app.stopped() => {}
+        }
     }
+}
+/// Whether the next round of reminders is this copy's. There is one every 30 seconds, whoever takes it.
+async fn turn(app: &App) -> Result<bool> {
+    let taken = sqlx::query(
+        "INSERT INTO timed_work(name,next_at) VALUES('reminders',now()+interval '30 seconds') \
+         ON CONFLICT(name) DO UPDATE SET next_at=excluded.next_at WHERE timed_work.next_at<=now()",
+    )
+    .execute(&app.db)
+    .await?;
+    Ok(taken.rows_affected() > 0)
 }
 pub(crate) async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
     let p = app
@@ -87,6 +104,9 @@ async fn enroll(app: &App) -> Result<()> {
     .fetch_all(&app.db)
     .await?;
     for r in rows {
+        if app.stopping() {
+            break;
+        }
         let owner: String = r.get("owner");
         let session_hash: String = r.get("hash");
         if let Err(e) = subscribe(app, &owner, &session_hash).await {
@@ -154,6 +174,9 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
     .fetch_all(&app.db)
     .await?;
     for owner in owners {
+        if app.stopping() {
+            break;
+        }
         let id: String = owner.get("uuid");
         let tz = owner
             .get::<String, _>("timezone")
@@ -231,6 +254,9 @@ pub async fn schedule(app: &App, at: chrono::DateTime<chrono::Utc>) -> Result<()
 }
 async fn deliver(app: &App) -> Result<()> {
     for _ in 0..20 {
+        if app.stopping() {
+            break;
+        }
         let mut tx = app.db.begin().await?;
         let Some(row) = sqlx::query(
             "SELECT * FROM outbox WHERE status='pending' AND next_at<=$1 \
@@ -438,6 +464,7 @@ mod tests {
                 ting_app: "ting".into(),
                 key: vec![0; 32],
             }),
+            stopping: watch::channel(false).1,
         };
         for (id, tz) in [
             ("owner", "Asia/Kolkata"),

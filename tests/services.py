@@ -15,6 +15,10 @@ DIRECTORY=False
 EXPIRE_REFRESH=False
 INTROSPECTION={}
 TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();TYPES={};RECEIVERS={};DELIVERIES={};FAIL_TING=False;FAIL_HISTORY=False;LOCK=threading.RLock()
+# How long a token lasts, how long Accounts takes to answer, and which exchanges it is working on.
+LIFE=1800;SLOW=0;BUSY=set()
+# Every notification and subscription that was accepted, repeated ones too, and which copy of Contacts sent it.
+HANDOFFS=[]
 def valid_type(name):return isinstance(name,str) and re.fullmatch(r'silicon-contacts\.[A-Za-z0-9]+',name) is not None
 def matches_schema(value,schema):
  # The fixture implements the JSON Schema keywords used by Contacts' catalog.
@@ -37,7 +41,7 @@ def issue(who):
  token='test_access_'+uuid.uuid4().hex;refresh='test_refresh_'+uuid.uuid4().hex
  TOKENS[token]=who;REFRESH[refresh]=who
  MEMBERS.setdefault(who,{'status':'active','granted_scopes':['profile','timezone']})
- return {'access_token':token,'refresh_token':refresh,'expires_in':1800,'access_token_expires_at':(datetime.now(timezone.utc)+timedelta(seconds=1800)).isoformat(),'token_type':'Bearer','account':profile(who)}
+ return {'access_token':token,'refresh_token':refresh,'expires_in':LIFE,'access_token_expires_at':(datetime.now(timezone.utc)+timedelta(seconds=LIFE)).isoformat(),'token_type':'Bearer','account':profile(who)}
 def profile(who):return {'pfp_url':'',**ACCOUNTS[who],'status':'active','membership_id':'silicon-contacts:'+ACCOUNTS[who]['uuid'],'version':1}
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
@@ -56,6 +60,7 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/authorize':
    code='code_'+uuid.uuid4().hex;CODES[code]={'who':q['who'][0],'challenge':q['code_challenge'][0],'redirect':q['redirect_uri'][0]}
    self.send_response(302);self.send_header('location',q['redirect_uri'][0]+'?'+urlencode({'code':code,'state':q['state'][0]}));self.end_headers();return
+  if p=='/test/handoffs':return self.respond(200,HANDOFFS)
   if p=='/test/events':return self.respond(200,list(EVENTS.values()))
   if p=='/test/types':return self.respond(200,list(TYPES.values()))
   if p=='/test/deliveries':return self.respond(200,DELIVERIES.get(q['session_id'][0],[]))
@@ -70,14 +75,33 @@ class Handler(BaseHTTPRequestHandler):
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
    return self.respond(200,{k:v for k,v in profile(who).items() if k in (['uuid','id','kind','status','display_name','pfp_url'] if DIRECTORY else ['uuid','id','kind','status'])}) if who else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
+ def accepted(self,what):HANDOFFS.append({'what':what,'from':self.client_address[0]})
+ def exchange(self,body,key,fingerprint):
+  global EXPIRE_REFRESH
+  with LOCK:
+   if key in RECEIPTS:
+    f,v=RECEIPTS[key]
+    return self.respond(200,v) if f==fingerprint else self.fail(409,'idempotency_conflict')
+   if 'code' in body:
+    c=CODES.get(body['code']);challenge=base64.urlsafe_b64encode(hashlib.sha256(body.get('code_verifier','').encode()).digest()).decode().rstrip('=')
+    if not c or c['challenge']!=challenge or c['redirect']!=body.get('redirect_uri'):return self.fail(400,'invalid_grant')
+    who=c['who'];del CODES[body['code']]
+   elif 'refresh_token' in body:who=REFRESH.pop(body['refresh_token'],None)
+   else:who=body.get('slt','').removeprefix('slt_test_')
+   if who not in ACCOUNTS:return self.fail(400,'invalid_grant')
+   v=issue(who)
+   if EXPIRE_REFRESH and 'refresh_token' in body:
+    v['access_token_expires_at']='2020-01-01T00:00:00Z';EXPIRE_REFRESH=False
+   RECEIPTS[key]=(fingerprint,v);return self.respond(200,v)
  def do_POST(self):
-  global FAIL_TING,FAIL_HISTORY,EXPIRE_REFRESH,DIRECTORY
+  global FAIL_TING,FAIL_HISTORY,EXPIRE_REFRESH,DIRECTORY,LIFE,SLOW
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
-   for store in [TOKENS,REFRESH,INTROSPECTION,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES]:store.clear()
-   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;FAIL_HISTORY=False;EXPIRE_REFRESH=False;DIRECTORY=False
+   for store in [TOKENS,REFRESH,INTROSPECTION,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES,HANDOFFS]:store.clear()
+   ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;FAIL_HISTORY=False;EXPIRE_REFRESH=False;DIRECTORY=False;LIFE=1800;SLOW=0
    return self.respond(200,{'ok':True})
+  if p=='/test/accounts':LIFE=body.get('life',LIFE);SLOW=body.get('slow',SLOW);return self.respond(200,{'ok':True})
   if p=='/test/directory':DIRECTORY=body['enabled'];return self.respond(200,{'ok':True})
   if p=='/test/expire-refresh':EXPIRE_REFRESH=True;return self.respond(200,{'ok':True})
   if p=='/test/ting':FAIL_TING=body.get('fail',FAIL_TING);FAIL_HISTORY=body.get('history_fail',FAIL_HISTORY);return self.respond(200,{'ok':True})
@@ -101,21 +125,12 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/v1/oauth/token':
    key=self.headers.get('Idempotency-Key');fingerprint=json.dumps(body,sort_keys=True)
    with LOCK:
-    if key in RECEIPTS:
-     f,v=RECEIPTS[key]
-     return self.respond(200,v) if f==fingerprint else self.fail(409,'idempotency_conflict')
-    if 'code' in body:
-     c=CODES.get(body['code']);challenge=base64.urlsafe_b64encode(hashlib.sha256(body.get('code_verifier','').encode()).digest()).decode().rstrip('=')
-     if not c or c['challenge']!=challenge or c['redirect']!=body.get('redirect_uri'):return self.fail(400,'invalid_grant')
-     who=c['who'];del CODES[body['code']]
-    elif 'refresh_token' in body:who=REFRESH.pop(body['refresh_token'],None)
-    else:who=body.get('slt','').removeprefix('slt_test_')
-    if who not in ACCOUNTS:return self.fail(400,'invalid_grant')
-    v=issue(who)
-    if EXPIRE_REFRESH and 'refresh_token' in body:
-     v['access_token_expires_at']='2020-01-01T00:00:00Z';EXPIRE_REFRESH=False
-    RECEIPTS[key]=(fingerprint,v);return self.respond(200,v)
+    if key in BUSY:return self.fail(409,'refresh_in_progress' if 'refresh_token' in body else 'exchange_in_progress')
+    if key:BUSY.add(key)
+   try:time.sleep(SLOW);return self.exchange(body,key,fingerprint)
+   finally:BUSY.discard(key)
   if p=='/v1/oauth/introspect':
+   time.sleep(SLOW)
    token=body['token'];who=TOKENS.get(token) or REFRESH.get(token)
    if not who:return self.respond(200,{'active':False})
    claims={'active':True,'token_type':'access_token' if token in TOKENS else 'refresh_token','client_id':'silicon-contacts','sub':ACCOUNTS[who]['uuid'],**INTROSPECTION.get(token,{})}
@@ -135,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
    if not valid_type(body.get('type')) or not isinstance(body.get('schema'),(dict,bool)) or not body.get('description'):return self.fail(422,'invalid_request')
    if body['type'] in TYPES:return self.respond(200,TYPES[body['type']]) if TYPES[body['type']]==body else self.fail(409,'type_exists')
    TYPES[body['type']]=body;return self.respond(201,{})
-  if p=='/v1/subscriptions':SUBS.add(body['for']);return self.respond(201,{})
+  if p=='/v1/subscriptions':self.accepted('subscription:'+body['for']);SUBS.add(body['for']);return self.respond(201,{})
   if p=='/v1/sent/query':
    if FAIL_HISTORY:return self.fail(503,'temporarily_unavailable')
    if 'type' in body and not valid_type(body['type']):return self.fail(422,'invalid_request')
@@ -150,16 +165,16 @@ class Handler(BaseHTTPRequestHandler):
    if FAIL_TING:return self.fail(503,'temporarily_unavailable')
    if not valid_type(body.get('type')):return self.fail(422,'invalid_request')
    if body['key'] in EVENTS and EVENTS[body['key']]!=body:return self.fail(409,'idempotency_conflict')
-   if body['key'] in EVENTS:return self.respond(200,{'accepted':True})
+   if body['key'] in EVENTS:self.accepted(body['key']);return self.respond(200,{'accepted':True})
    if 'session_id' in body and RECEIVERS.get(body['session_id'])!=body['for']:return self.fail(409,'session_gone')
    if body['for'] not in SUBS:return self.fail(403,'not_subscribed')
    if body['type'] not in TYPES:return self.fail(404,'not_found')
    if not matches_schema(body['data'],TYPES[body['type']]['schema']):return self.fail(422,'invalid_request')
-   EVENTS[body['key']]=body
+   EVENTS[body['key']]=body;self.accepted(body['key'])
    for session_id,owner in list(RECEIVERS.items()):
     if owner==body['for'] and ('session_id' not in body or body['session_id']==session_id):DELIVERIES[session_id].append(body)
    return self.respond(201,{'accepted':True})
   self.fail(404,'not_found')
 if __name__=='__main__':
- print('Accounts and Ting fixtures listening on 127.0.0.1:8797',flush=True)
- ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('CONTACTS_TEST_FIXTURE_PORT','8797'))),Handler).serve_forever()
+ print('Accounts and Ting fixtures listening on port 8797',flush=True)
+ ThreadingHTTPServer((os.environ.get('CONTACTS_TEST_FIXTURE_HOST','127.0.0.1'),int(os.environ.get('CONTACTS_TEST_FIXTURE_PORT','8797'))),Handler).serve_forever()

@@ -7,7 +7,10 @@ use axum::{
     routing::post,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use silicon_accounts_client::{ProofVerification, types::ProofKind};
+use silicon_accounts_client::{
+    ProofVerification,
+    types::{ProofKind, TokenResponse},
+};
 use std::collections::HashMap;
 /// How long a browser has to finish a sign-in it started.
 pub const SIGN_IN_SECONDS: i64 = 600;
@@ -244,53 +247,84 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
     identity(app, &v).await?;
     Ok(v)
 }
+// No database connection may be held while Accounts answers: a few people signing in while it is slow
+// would take all of them. So two copies can ask for the same thing at the same moment. They send the
+// same key, and Accounts tells the second one that the first is still being answered.
+fn in_progress(e: &silicon_accounts_client::Error) -> bool {
+    e.is_code("exchange_in_progress") || e.is_code("refresh_in_progress")
+}
+const AGAIN: Duration = Duration::from_millis(250);
+/// The tokens for a code or a short-lived token. With the same key, everyone gets the same ones.
+async fn exchange<F>(mut ask: impl FnMut() -> F) -> Result<Value>
+where
+    F: Future<Output = silicon_accounts_client::Result<TokenResponse>>,
+{
+    for _ in 0..40 {
+        match ask().await {
+            Err(e) if in_progress(&e) => tokio::time::sleep(AGAIN).await,
+            answer => return serde_json::to_value(answer?).map_err(|_| internal()),
+        }
+    }
+    Err(refresh_pending())
+}
+fn refresh_pending() -> Error {
+    Error::new(
+        503,
+        "refresh_pending",
+        "Your session is recovering. Please retry.",
+    )
+}
 pub async fn tokens(app: &App, session_hash: &str) -> Result<Value> {
     let issuer = &app.discovery().await?.issuer;
-    let mut tx = app.db.begin().await?;
-    let row = sqlx::query(
-        "SELECT tokens,expires_at,revoked,issuer FROM sessions WHERE hash=$1 FOR UPDATE",
-    )
-    .bind(session_hash)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| Error::new(401, "sign_in_required", "Sign in to Silicon Contacts."))?;
-    // Another Accounts must never see the tokens of the one that issued them.
-    if row.get::<bool, _>("revoked") || row.get::<String, _>("issuer") != *issuer {
-        return Err(Error::new(
-            401,
-            "session_expired",
-            "Sign in again to continue.",
-        ));
-    }
-    let mut v = app.unseal(row.get("tokens"))?;
-    let mut expires = row.get::<i64, _>("expires_at");
-    for _ in 0..3 {
-        if expires > now() + 60 {
+    let accounts = app.app();
+    let mut refreshes = 0;
+    for _ in 0..40 {
+        let row =
+            sqlx::query("SELECT tokens,expires_at,revoked,issuer FROM sessions WHERE hash=$1")
+                .bind(session_hash)
+                .fetch_optional(&app.db)
+                .await?
+                .ok_or_else(|| {
+                    Error::new(401, "sign_in_required", "Sign in to Silicon Contacts.")
+                })?;
+        // Another Accounts must never see the tokens of the one that issued them.
+        if row.get::<bool, _>("revoked") || row.get::<String, _>("issuer") != *issuer {
+            return Err(Error::new(
+                401,
+                "session_expired",
+                "Sign in again to continue.",
+            ));
+        }
+        let saved: String = row.get("tokens");
+        let expires: i64 = row.get("expires_at");
+        let v = app.unseal(&saved)?;
+        if expires > now() + 60 || (refreshes == 3 && expires > now()) {
+            return Ok(v);
+        }
+        if refreshes == 3 {
             break;
         }
         let refresh = string(&v, "refresh_token")?;
-        let response = app
-            .app()
-            .refresh_with_key(refresh, &format!("contacts-refresh:{}", hash(refresh)))
-            .await?;
-        v = serde_json::to_value(response).map_err(|_| internal())?;
-        expires = expiry(&v);
-        sqlx::query("UPDATE sessions SET tokens=$2,expires_at=$3 WHERE hash=$1")
+        let key = format!("contacts-refresh:{}", hash(refresh));
+        let fresh = match accounts.refresh_with_key(refresh, &key).await {
+            // Someone else is refreshing this sign-in, and saves it in a moment.
+            Err(e) if in_progress(&e) => {
+                tokio::time::sleep(AGAIN).await;
+                continue;
+            }
+            fresh => serde_json::to_value(fresh?).map_err(|_| internal())?,
+        };
+        refreshes += 1;
+        // Only the first to come back saves. The others got the same tokens.
+        sqlx::query("UPDATE sessions SET tokens=$2,expires_at=$3 WHERE hash=$1 AND tokens=$4")
             .bind(session_hash)
-            .bind(app.seal(&v)?)
-            .bind(expires)
-            .execute(&mut *tx)
+            .bind(app.seal(&fresh)?)
+            .bind(expiry(&fresh))
+            .bind(&saved)
+            .execute(&app.db)
             .await?;
     }
-    tx.commit().await?;
-    if expires <= now() {
-        return Err(Error::new(
-            503,
-            "refresh_pending",
-            "Your session is recovering. Please retry.",
-        ));
-    }
-    Ok(v)
+    Err(refresh_pending())
 }
 fn expiry(v: &Value) -> i64 {
     v["access_token_expires_at"]
@@ -458,16 +492,12 @@ async fn callback(
             "This sign-in belongs to another browser. Restart sign-in.",
         ));
     }
-    let mut tx = app.db.begin().await?;
-    let row =
-        sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2 FOR UPDATE")
-            .bind(hash(state))
-            .bind(now() - SIGN_IN_SECONDS)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| {
-                Error::new(400, "expired_state", "This sign-in expired. Start again.")
-            })?;
+    let row = sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2")
+        .bind(hash(state))
+        .bind(now() - SIGN_IN_SECONDS)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or_else(|| Error::new(400, "expired_state", "This sign-in expired. Start again."))?;
     let saved = app.unseal(row.get("session_token"))?;
     let token = string(&saved, "token")?;
     if !row.get::<bool, _>("finished") {
@@ -479,27 +509,20 @@ async fn callback(
             )
         })?;
         let verifier = app.unseal(row.get("verifier"))?;
-        let response = app
-            .app()
-            .exchange_code_with_key(
-                code,
-                &format!("{}/auth/callback", app.config.backend_url),
-                Some(string(&verifier, "verifier")?),
-                &format!("contacts-code:{}", hash(code)),
-            )
-            .await?;
-        store_session(
-            &app,
-            token,
-            &serde_json::to_value(response).map_err(|_| internal())?,
-        )
-        .await?;
+        let verifier = string(&verifier, "verifier")?;
+        let address = format!("{}/auth/callback", app.config.backend_url);
+        let key = format!("contacts-code:{}", hash(code));
+        let accounts = app.app();
+        let tokens =
+            exchange(|| accounts.exchange_code_with_key(code, &address, Some(verifier), &key))
+                .await?;
+        // Opened twice at the same moment, this runs twice and saves the same sign-in once.
+        store_session(&app, token, &tokens).await?;
         sqlx::query("UPDATE oauth_flows SET finished=true WHERE state_hash=$1")
             .bind(hash(state))
-            .execute(&mut *tx)
+            .execute(&app.db)
             .await?;
     }
-    tx.commit().await?;
     // The website cannot see this address's cookie, so it is told that there is one.
     let mut r = Redirect::to(&format!("{}/api/signed-in", app.config.pages_url)).into_response();
     r.headers_mut().append(
@@ -512,11 +535,9 @@ async fn callback(
 }
 async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Value>> {
     let slt = string(&body, "slt")?;
-    let response = app
-        .app()
-        .exchange_slt_with_key(slt, &format!("contacts-slt:{}", hash(slt)))
-        .await?;
-    let value = serde_json::to_value(response).map_err(|_| internal())?;
+    let key = format!("contacts-slt:{}", hash(slt));
+    let accounts = app.app();
+    let value = exchange(|| accounts.exchange_slt_with_key(slt, &key)).await?;
     // A lost CLI response recovers the same opaque session, never a second refresh-token owner.
     let token = hash(&format!("{}:{slt}", STANDARD.encode(&app.config.key)));
     store_session(&app, &token, &value).await?;

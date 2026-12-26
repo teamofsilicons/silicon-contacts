@@ -7,6 +7,8 @@ use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
+/// A big picture takes much memory while it is opened, so a copy opens one at a time.
+static PHOTO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// How long a listed name and picture stand before Accounts is asked again.
 const PROFILE_SECONDS: i64 = 60;
 pub fn routes() -> Router<App> {
@@ -124,8 +126,23 @@ async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
     }
     lookups.join_all().await.into_iter().flatten().collect()
 }
+/// Photos uploaded to Accounts moved to its backend address. A profile keeps the old link until it is
+/// saved again, which the mute and block list and closed accounts never do. Other links stay.
+fn moved_photo(mut profile: Value) -> Value {
+    let moved = profile["pfp_url"]
+        .as_str()
+        .and_then(|link| link.strip_prefix("https://accounts.teamofsilicons.com/v1/photos/"))
+        .map(|photo| format!("{}/v1/photos/{photo}", endpoints::ACCOUNTS_BACKEND.default));
+    if let Some(link) = moved {
+        profile["pfp_url"] = link.into();
+    }
+    profile
+}
+fn saved_profile(r: &PgRow) -> Value {
+    moved_photo(r.get("profile"))
+}
 fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
-    let saved: Value = r.get("profile");
+    let saved = saved_profile(r);
     saved["uuid"]
         .as_str()
         .and_then(|uuid| refreshed.get(uuid).cloned())
@@ -134,7 +151,7 @@ fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
 fn contact_json(r: &PgRow) -> Value {
     json!({
         "uuid": r.get::<String, _>("peer"),
-        "account": r.get::<Value, _>("profile"),
+        "account": saved_profile(r),
         "name": r.get::<String, _>("name"),
         "note": r.get::<String, _>("note"),
         "photo_id": r.get::<Option<String>, _>("photo_id"),
@@ -383,7 +400,7 @@ async fn relationships(State(app): State<App>, h: HeaderMap) -> Result<Json<Valu
         .map(|r| {
             json!({
                 "uuid": r.get::<String, _>("peer"),
-                "account": r.get::<Value, _>("profile"),
+                "account": saved_profile(r),
                 "name": r.get::<Option<String>, _>("name"),
                 "muted": r.get::<bool, _>("muted"),
                 "blocked": r.get::<bool, _>("blocked"),
@@ -863,8 +880,10 @@ async fn upload_photo(
             "Choose an image under 5 MB.",
         ));
     }
+    let turn = PHOTO.acquire().await.map_err(|_| internal())?;
     // Decoding is CPU-bound and can allocate a full-size bitmap: keep it off the async workers.
     let data = tokio::task::spawn_blocking(move || {
+        let _until_closed = turn; // Also when the sender has gone away meanwhile.
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| internal())?;
@@ -912,4 +931,33 @@ async fn photo(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
         bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_uploaded_accounts_photos_get_the_new_address() {
+        let old = "https://accounts.teamofsilicons.com";
+        for (saved, shown) in [
+            (
+                json!(format!("{old}/v1/photos/a.png?v=2")),
+                json!("https://backend.accounts.teamofsilicons.com/v1/photos/a.png?v=2"),
+            ),
+            (
+                json!(format!("{old}/other/a.png")),
+                json!(format!("{old}/other/a.png")),
+            ),
+            (
+                json!("https://example.test/v1/photos/a.png"),
+                json!("https://example.test/v1/photos/a.png"),
+            ),
+            (json!(""), json!("")),
+            (json!(null), json!(null)),
+        ] {
+            let profile = moved_photo(json!({"uuid":"a","pfp_url":saved}));
+            assert_eq!(profile, json!({"uuid":"a","pfp_url":shown}));
+        }
+        assert_eq!(moved_photo(json!({"uuid":"a"})), json!({"uuid":"a"}));
+    }
 }

@@ -11,4 +11,5 @@ export SILICON_TING_BACKEND_URL=http://127.0.0.1:8797
 export CONTACTS_APP_SECRET=local-test-only
 export CONTACTS_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 export RUST_LOG=info
-exec "${CARGO_TARGET_DIR:-target}/debug/contacts-api"
+"${CARGO_TARGET_DIR:-target}/debug/contacts-api" migrate
+exec "${CARGO_TARGET_DIR:-target}/debug/contacts-api" serve

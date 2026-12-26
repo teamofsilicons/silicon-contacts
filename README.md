@@ -29,7 +29,7 @@ cd web && pnpm dev        # separate terminal: http://contacts.localhost:8799
 
 Open the address and use Continue with Silicon Accounts → Approve sign-in. These accounts and fixture tokens exist only on loopback. The API uses the same authentication, database and notification code as the live integration.
 
-For real Accounts/Ting, copy `.env.example` to `.env`, supply the Contacts app secret and a stable random 32-byte base64 encryption key, and set the database URL and the two Contacts addresses. Export the variables before running `target/debug/contacts-api`. Do not commit `.env`. Register the backend's exact `/auth/callback` URL, with optional Accounts `timezone` scope. In production the website runs on Vercel and the backend on AWS, on two names of one domain. See [the website](docs/OPERATIONS.md#website).
+For real Accounts/Ting, copy `.env.example` to `.env`, supply the Contacts app secret and a stable random 32-byte base64 encryption key, and set the database URL and the two Contacts addresses. Export the variables before running `target/debug/contacts-api migrate` and then `target/debug/contacts-api serve`. Do not commit `.env`. Register the backend's exact `/auth/callback` URL, with optional Accounts `timezone` scope. In production the website runs on Vercel and the backend on AWS, on two names of one domain. See [the website](docs/OPERATIONS.md#website).
 
 For account names and pictures before a person signs into Contacts, the Accounts operator must
 explicitly grant `ACCOUNTS_PROFILE_DIRECTORY_APP_IDS=silicon-contacts`. Contacts uses the
@@ -56,7 +56,7 @@ Each main folder has a README that explains how its code works:
 - [crates/client](crates/client/README.md): the Rust client
 - [crates/cli](crates/cli/README.md): the CLI
 - [web](web/README.md): the website
-- [deploy](deploy/README.md): the AWS server and releases
+- [deploy](deploy/README.md): the AWS server and releases, and [several copies in pods](deploy/pods/README.md)
 
 Every address they call is in `crates/client/src/endpoints.rs` or `web/server/endpoints.ts`.
 

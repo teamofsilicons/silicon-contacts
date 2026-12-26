@@ -4,7 +4,7 @@ The production service and CLI 0.1.0 were released on 2026-11-06. The service us
 
 ## Runtime
 
-Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-server`. It serves no pages. Run it as a restricted service account with the following environment, obtained from the deployment's secret store or a mode-0600 environment file:
+Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-server`. It serves no pages. `contacts-api migrate` updates the database once before an update, and `contacts-api serve` answers requests; [several copies](../deploy/pods/README.md) of it may run. Run it as a restricted service account with the following environment, obtained from the deployment's secret store or a mode-0600 environment file:
 
 | Variable | Purpose |
 | --- | --- |
@@ -14,10 +14,11 @@ Build `contacts-api` with `cargo build --release --locked -p silicon-contacts-se
 | `CONTACTS_ENCRYPTION_KEY` | Stable random 32-byte key, standard base64 |
 | `SILICON_CONTACTS_URL` | The website. Default `https://contacts.teamofsilicons.com` |
 | `SILICON_CONTACTS_BACKEND_URL` | This service. Default `https://backend.contacts.teamofsilicons.com` |
-| `CONTACTS_BIND` | Loopback listener, e.g. `127.0.0.1:8798` |
+| `CONTACTS_BIND` | Listener. Default `0.0.0.0:8080`; behind a proxy on the same server use `127.0.0.1:8798` |
+| `CONTACTS_DB_CONNECTIONS` | The most database connections of one copy. Default `5` |
 | `SILICON_ACCOUNTS_BACKEND_URL` | Default `https://backend.accounts.teamofsilicons.com` |
 | `SILICON_TING_BACKEND_URL` / `TING_APP_ID` | Default `https://backend.ting.teamofsilicons.com` / `ting` |
-| `RUST_LOG` | `info` |
+| `RUST_LOG` | Default `info`. Logs are JSON lines |
 
 An address is a bare `https://` origin; only localhost may use `http`. The defaults are in `crates/client/src/endpoints.rs`. Whoever runs their own Accounts sets only its backend address: the sign-in page and the issuer's name are read from its `/.well-known/openid-configuration`. Each stored sign-in keeps the issuer's name, so the same Accounts can change address, and another one never receives its tokens: those people sign in again.
 
@@ -31,7 +32,7 @@ backend.contacts.teamofsilicons.com {
 
 Register the website's exact origin with Accounts as an allowed origin, and the backend's `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808. Production DNS, HTTPS and the systemd services are provisioned by the deployment described in DEPLOYMENT.md.
 
-The service migrates its database at startup and exits if migration/configuration fails. `/health` checks a database round trip and returns 503 when it cannot complete within three seconds. Its responses are never pages and carry a Content-Security-Policy that allows nothing. Private photos are cached for a day in their owner's browser. Every other response is `no-store`. Abandoned sign-in attempts are deleted after ten minutes. SIGINT/SIGTERM drain HTTP requests. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Multiple worker processes serialize schedules and use outbox leases/row locks; an overlap can re-attempt a key, which Ting deduplicates.
+`/readyz` and `/health` check a database round trip and return 503 when it cannot complete within three seconds; `/readyz` also does so once the copy is stopping. `/healthz` only says that the program runs. Its responses are never pages and carry a Content-Security-Policy that allows nothing. Private photos are cached for a day in their owner's browser. Every other response is `no-store`. Abandoned sign-in attempts are deleted after ten minutes. On SIGTERM a copy answers new requests for 10 more seconds, finishes the running ones and ends after at most 25; SIGINT leaves out the 10 seconds. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Copies share the queue with row locks and leases, and each round of reminders belongs to one of them; an overlap can re-attempt a key, which Ting deduplicates.
 
 ## Website
 

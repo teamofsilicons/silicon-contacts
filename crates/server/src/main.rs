@@ -8,6 +8,7 @@ use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, OsRng, rand_core::RngCore},
 };
+use anyhow::Context;
 use axum::{
     Json, Router,
     http::{HeaderMap, Method, StatusCode, header},
@@ -21,9 +22,14 @@ use sha2::{Digest, Sha256};
 use silicon_accounts_client::{AccountsClient, AppClient, types::OidcDiscovery};
 use silicon_contacts_client::endpoints;
 use sqlx::{PgPool, Row};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::watch;
 use tower_http::cors::{AllowCredentials, AllowOrigin, CorsLayer};
 pub type Result<T> = std::result::Result<T, Error>;
+/// How long a copy that has to stop still accepts requests, until nobody sends it any.
+const NOTICE: Duration = Duration::from_secs(10);
+/// After this long it ends, finished or not. Kubernetes would end it at 30.
+const STOP: Duration = Duration::from_secs(25);
 #[derive(Clone)]
 pub struct App {
     db: PgPool,
@@ -31,6 +37,7 @@ pub struct App {
     discovery: Arc<tokio::sync::OnceCell<OidcDiscovery>>,
     http: reqwest::Client,
     config: Arc<Config>,
+    stopping: watch::Receiver<bool>,
 }
 pub struct Config {
     app_id: String,
@@ -133,6 +140,13 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::new(422, "invalid_input", format!("{key} is required.")))
 }
 impl App {
+    /// Whether this copy has been told to stop, and starts nothing new.
+    fn stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+    async fn stopped(&self) {
+        let _ = self.stopping.clone().wait_for(|stopping| *stopping).await;
+    }
     fn app(&self) -> AppClient<'_> {
         self.accounts
             .as_app(&self.config.app_id, &self.config.app_secret)
@@ -185,40 +199,87 @@ impl App {
     }
 }
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
+    let info = tracing::level_filters::LevelFilter::INFO.into();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .json()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(info)
+                .from_env_lossy(),
+        )
         .init();
+    std::panic::set_hook(Box::new(
+        |panic| tracing::error!(%panic, "Contacts panicked"),
+    ));
+    let command = std::env::args().nth(1);
+    let result = match command.as_deref() {
+        Some("serve") => serve().await,
+        Some("migrate") => migrate().await,
+        _ => Err(anyhow::anyhow!(
+            "Say what to do: `migrate` updates the database once, `serve` answers requests."
+        )),
+    };
+    if let Err(error) = result {
+        tracing::error!(error = format!("{error:#}"), "Contacts ended");
+        std::process::exit(1);
+    }
+}
+fn setting(name: &str) -> anyhow::Result<String> {
+    std::env::var(name).with_context(|| format!("{name} is not set"))
+}
+/// Connects when it is first used, so a copy can start before its database answers.
+fn database() -> anyhow::Result<PgPool> {
+    let connections = std::env::var("CONTACTS_DB_CONNECTIONS").unwrap_or_else(|_| "5".into());
+    let connections = connections
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .context("CONTACTS_DB_CONNECTIONS must be a number from 1")?;
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(connections)
+        .connect_lazy(&setting("DATABASE_URL")?)?)
+}
+/// Runs once before an update, while copies of the version before it still work: only add things.
+async fn migrate() -> anyhow::Result<()> {
+    // Going back to an older version runs its `migrate` on a database that is already newer.
+    sqlx::migrate!("../../migrations")
+        .set_ignore_missing(true)
+        .run(&database()?)
+        .await?;
+    tracing::info!("The database is up to date");
+    Ok(())
+}
+async fn serve() -> anyhow::Result<()> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
-    let key = STANDARD.decode(std::env::var("CONTACTS_ENCRYPTION_KEY")?)?;
-    anyhow::ensure!(
-        key.len() == 32,
-        "CONTACTS_ENCRYPTION_KEY must encode 32 bytes"
-    );
+    let key = STANDARD
+        .decode(setting("CONTACTS_ENCRYPTION_KEY")?)
+        .ok()
+        .filter(|key| key.len() == 32)
+        .context("CONTACTS_ENCRYPTION_KEY must encode 32 bytes")?;
     let cfg = Config {
         app_id: env("CONTACTS_APP_ID", "silicon-contacts"),
-        app_secret: std::env::var("CONTACTS_APP_SECRET")?,
+        app_secret: setting("CONTACTS_APP_SECRET")?,
         pages_url: endpoints::CONTACTS.read()?,
         backend_url: endpoints::CONTACTS_BACKEND.read()?,
         ting_url: endpoints::TING_BACKEND.read()?,
         ting_app: env("TING_APP_ID", "ting"),
         key,
     };
-    let db = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(12)
-        .connect(&std::env::var("DATABASE_URL")?)
-        .await?;
-    sqlx::migrate!("../../migrations").run(&db).await?;
+    let (stop, stopping) = watch::channel(false);
     let app = App {
-        accounts: AccountsClient::new(endpoints::ACCOUNTS_BACKEND.read()?)?,
+        accounts: AccountsClient::builder()
+            .base_url(endpoints::ACCOUNTS_BACKEND.read()?)
+            .timeout(Duration::from_secs(10))
+            .build()?,
         discovery: Arc::default(),
         http: reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(Duration::from_secs(15))
             .build()?,
-        db,
+        db: database()?,
         config: Arc::new(cfg),
+        stopping,
     };
-    tokio::spawn(worker::run(app.clone()));
     let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()
         .route("/v1/me", get(auth::me))
@@ -232,7 +293,7 @@ async fn main() -> anyhow::Result<()> {
             CorsLayer::new()
                 .allow_origin(AllowOrigin::mirror_request())
                 .allow_credentials(auth::website_only(&pages))
-                .max_age(std::time::Duration::from_secs(3600))
+                .max_age(Duration::from_secs(3600))
                 .allow_methods([
                     Method::GET,
                     Method::HEAD,
@@ -248,6 +309,8 @@ async fn main() -> anyhow::Result<()> {
                 ]),
         );
     let router = Router::new()
+        .route("/healthz", get(|| async { Json(json!({"ok":true})) }))
+        .route("/readyz", get(ready))
         .route("/health", get(health))
         .merge(auth::routes(pages))
         .merge(developer::routes())
@@ -264,21 +327,47 @@ async fn main() -> anyhow::Result<()> {
         .fallback(|| async { Error::new(404, "not_found", "This API endpoint does not exist.") })
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
         .layer(from_fn(auth::security_headers))
-        .with_state(app);
-    let listener = tokio::net::TcpListener::bind(env("CONTACTS_BIND", "127.0.0.1:8798")).await?;
+        .with_state(app.clone());
+    let listener = tokio::net::TcpListener::bind(env("CONTACTS_BIND", "0.0.0.0:8080")).await?;
     tracing::info!(address=%listener.local_addr()?,"Contacts listening");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let mut worker = tokio::spawn(worker::run(app.clone()));
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, router).with_graceful_shutdown(async {
+        let _ = closed.await;
+    });
+    let mut server = tokio::spawn(server.into_future());
+    let notice = tokio::select! {
+        notice = told_to_stop() => notice,
+        ended = &mut worker => anyhow::bail!("The timed work ended by itself: {ended:?}"),
+        ended = &mut server => anyhow::bail!("The server ended by itself: {ended:?}"),
+    };
+    tracing::info!("Contacts is stopping");
+    stop.send_replace(true);
+    let finish = async {
+        tokio::time::sleep(notice).await;
+        let _ = close.send(());
+        let _ = tokio::join!(server, worker);
+    };
+    match tokio::time::timeout(STOP, finish).await {
+        Ok(()) => tracing::info!("Contacts stopped"),
+        Err(_) => tracing::warn!("Contacts stopped before all its work was finished"),
+    }
     Ok(())
 }
+/// Whether this copy should get requests. Accounts and Ting do not count: when one of them is slow,
+/// taking every copy away would only make it worse.
+async fn ready(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
+    if app.stopping() {
+        return Err(Error::new(503, "stopping", "This copy is stopping."));
+    }
+    health(axum::extract::State(app)).await
+}
 async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
-    let ready = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        sqlx::query("SELECT 1").execute(&app.db),
-    )
-    .await;
-    if !matches!(ready, Ok(Ok(_))) {
+    let answer = sqlx::query("SELECT 1").execute(&app.db);
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(3), answer).await,
+        Ok(Ok(_))
+    ) {
         return Err(Error::new(
             503,
             "database_unavailable",
@@ -289,16 +378,21 @@ async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<
         json!({"ok":true,"service":"silicon-contacts","version":env!("CARGO_PKG_VERSION")}),
     ))
 }
-async fn shutdown() {
+/// Waits for the signal, and says how long requests may still come in. Nobody sends any after Ctrl-C.
+async fn told_to_stop() -> Duration {
     #[cfg(unix)]
     {
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("Install termination handler");
-        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => Duration::ZERO,
+            _ = terminate.recv() => NOTICE,
+        }
     }
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+        Duration::ZERO
     }
 }

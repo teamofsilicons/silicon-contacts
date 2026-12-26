@@ -4,7 +4,7 @@ Last updated: 2026-12-26
 
 ## What this is
 
-The files that create the Contacts server and install a release on it. A person runs them. Nothing here starts by itself, and merging to `main` puts nothing live.
+The files that create the Contacts server and install a release on it. The next way, several copies in pods, is prepared in [pods](pods/README.md) and not live. A person runs them. Nothing here starts by itself, and merging to `main` puts nothing live.
 
 ## How it works
 
@@ -15,7 +15,7 @@ The files that create the Contacts server and install a release on it. A person 
    - reads the secret settings from AWS Secrets Manager into a file only root can read
    - sets up PostgreSQL the first time
    - saves a database backup to S3
-   - switches to the new release and restarts the program
+   - switches to the new release, updates the database and restarts the program
    - waits until `/health` answers, then restarts Caddy
 
 The [website](../web/README.md) is not here. It runs on Vercel.
