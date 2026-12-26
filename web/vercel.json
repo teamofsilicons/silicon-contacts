@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
   "git": { "deploymentEnabled": { "next/pods": false } },
   "framework": "vite",
   "buildCommand": "pnpm build",
