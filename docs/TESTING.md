@@ -24,7 +24,7 @@ cargo fmt --all -- --check
 
 The API suite truncates only the named local `contacts` database on port 5468 and resets the loopback fixtures. The scheduler test requires a database URL ending in `contacts_scheduler_test` and truncates that database. Both are disposable test databases. `contacts_live` is separate and is never reset by these suites. `CONTACTS_PG_BIN` can override the local PostgreSQL binary directory; `CONTACTS_PSQL` can override the API suite's psql executable.
 
-`bash deploy/pods/two-copies.sh` checks that several copies of the backend work as one. It needs only Docker. See [pods](../deploy/pods/README.md).
+`bash deploy/pods/two-copies.sh` checks that several copies of the backend work as one. It needs only Docker. `deploy/pods/api-test.sh` runs the API test below against two copies of the finished image. See [pods](../deploy/pods/README.md).
 
 Coverage includes authentication, CSRF, identity stability, private contact and profile data, trust bounds, yearless/datable birthdays, photo ownership, sender/recipient history isolation, visible-vs-explicit read semantics, all mute/block permutations, one-way saves, concurrent idempotency, OBO read/write/receiver/revocation, notification outage/retry, refresh recovery including expired successors, logout replay, pagination, CLI stdin sign-in, private files and normalized image upload/download. It also covers the content security policy on deep links, ID trimming, honest contact-removal results, an undeliverable outbox row not blocking later notifications, sign-out after Accounts has ended the session, purging abandoned sign-ins, and CLI path-injection and rejected-input reporting.
 

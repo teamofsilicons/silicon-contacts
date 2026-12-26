@@ -1,6 +1,13 @@
 """Real HTTP + PostgreSQL + CLI coverage; Accounts/Ting are protocol fixtures."""
-import json,urllib.parse,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil
-BASE=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798');FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797');SITE=os.environ.get('CONTACTS_TEST_SITE_URL','http://127.0.0.1:8799')
+import json,urllib.parse,urllib.request,urllib.error,uuid,time,subprocess,tempfile,concurrent.futures,os,shutil,itertools,re,glob
+# Several copies of the backend, separated by commas, take turns: every request goes to the next one.
+COPIES=os.environ.get('CONTACTS_TEST_BASE_URL','http://127.0.0.1:8798').split(',');BASE=COPIES[0];TURNS=itertools.cycle(COPIES)
+FIXTURE=os.environ.get('CONTACTS_TEST_FIXTURE_URL','http://127.0.0.1:8797')
+# The address under which the backend knows the stand-in for Accounts.
+ACCOUNTS=os.environ.get('CONTACTS_TEST_ACCOUNTS_URL',FIXTURE)
+# Empty: leave out what the website answers.
+SITE=os.environ.get('CONTACTS_TEST_SITE_URL','http://127.0.0.1:8799')
+def at(base):return next(TURNS) if base==BASE else base
 # What the service and the site are told their addresses are. A browser resolves them, Python does not.
 PAGES='http://contacts.localhost:8799';BACKEND='http://backend.contacts.localhost:8798'
 ALICE='11111111-1111-4111-8111-111111111111';BOB='22222222-2222-4222-8222-222222222222';EVE='33333333-3333-4333-8333-333333333333'
@@ -9,13 +16,13 @@ checks=[]
 def check(condition,label):
  assert condition,label
  checks.append(label);print('PASS',label,flush=True)
-def call(path,token=None,method='GET',body=None,key=None,origin=None,proof=False,base=BASE):
+def call(path,token=None,method='GET',body=None,key=None,origin=None,proof=False,base=BASE,kind=None):
  headers={}
- if token:headers['Authorization']=('Proof ' if proof else 'Bearer ')+token
+ if token:headers['Authorization']=(kind or ('Proof' if proof else 'Bearer'))+' '+token
  if key:headers['Idempotency-Key']=key
  if origin:headers['Origin']=origin
  if body is not None:headers['Content-Type']='application/json'
- r=urllib.request.Request(base+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method)
+ r=urllib.request.Request(at(base)+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method)
  try:
   with urllib.request.urlopen(r,timeout=20) as f:return f.status,json.load(f)
  except urllib.error.HTTPError as e:
@@ -30,7 +37,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def page(path,cookie=None,base=SITE,method='GET',origin=None):
  """A browser's plain request: status, headers and text."""
- r=urllib.request.Request(base+path,headers={k:v for k,v in {'Cookie':cookie,'Origin':origin}.items() if v},method=method)
+ r=urllib.request.Request(at(base)+path,headers={k:v for k,v in {'Cookie':cookie,'Origin':origin}.items() if v},method=method)
  try:
   with urllib.request.build_opener(NoRedirect).open(r,timeout=20) as f:return f.status,f.headers,f.read().decode()
  except urllib.error.HTTPError as e:return e.code,e.headers,e.read().decode()
@@ -54,15 +61,7 @@ def share_check_proof(recipient, sender, **overrides):
 def share_check(token, recipient, sender):
  return call('/v1/integrations/briefcase/share-check',token,'POST',{'recipient':recipient,'sender':sender},proof=True)
 
-def main():
- ok('/test/reset',method='POST',body={},base=FIXTURE)
- db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
- db("INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at) VALUES('abandoned','x','x',0)")
- for who,id in [('alice','c:alice'),('bob','si:bob'),('eve','c:eve')]:ok('/test/profile',method='POST',body={'who':who,'changes':{'id':id}},base=FIXTURE)
- check(ok('/health')['ok'] and ok('/readyz')['ok'],'readiness checks the database')
- check(ok('/healthz')=={'ok':True},'the program says that it runs')
- check(call('/v1/no-such-endpoint')[0]==404,'unknown API routes return a JSON 404')
- check(call('/v1/contacts')[0]==401,'anonymous address-book access refused')
+def website_signed_out():
  status,headers,landing=page('/inbox')
  check(status==200 and "default-src 'self'; connect-src "+BACKEND+';' in headers.get('content-security-policy','') and 'One address book' in landing,'signed-out deep links serve the landing page under a content security policy')
  check('{{' not in landing and 'href="https://accounts.teamofsilicons.com"' in landing and 'href="/api/sign-in"' in landing,'the landing page gets its addresses when it is requested')
@@ -72,20 +71,34 @@ def main():
  check(status==303 and headers['location']=='/' and headers['set-cookie'].startswith('sc_signed_in=1; Path=/; HttpOnly; SameSite=Lax') and 'domain' not in headers['set-cookie'].lower(),'the site marks a signed-in browser on its own address only')
  status,headers,_=page('/api/signed-out')
  check(status==303 and headers['set-cookie'].startswith('sc_signed_in=;'),'the site forgets a signed-out browser')
- for path in ['/','/inbox','/docs/api.md','/assets/x.js']:
-  status,headers,body=page(path,base=BASE);check(status==404 and json.loads(body)['error']['code']=='not_found' and headers['cache-control']=='no-store','the backend serves no pages '+path)
- tokens={who:ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_'+who})['session_token'] for who in ['alice','bob','eve']}
- a,b,e=tokens['alice'],tokens['bob'],tokens['eve']
- check(ok('/v1/me',a)['account']['uuid']==ALICE,'SLT sign-in uses stable Accounts UUID')
+
+def website_signed_in():
  status,headers,app=page('/inbox','sc_signed_in=1')
  check(status==200 and headers['cache-control']=='no-store' and 'id="root" data-backend="'+BACKEND+'"' in app and '{{' not in app,'a signed-in browser gets the app and the backend address, never cached')
  script=next(part.split('"')[0] for part in app.split('src="')[1:])
  check(page(script)[0]==200,'the app loads its built files from the site')
  status,headers,_=page('/assets/index-from-an-earlier-release.js')
  check(status==404 and headers['cache-control']=='no-store','a missing built file is a 404, never a cached page')
+ for method,path in [('GET','/v1/me'),('POST','/v1/messages'),('GET','/auth/start'),('GET','/api/other')]:check(page(path,'sc_signed_in=1',method=method)[0]==404,'the site answers no backend call '+method+' '+path)
+
+def main():
+ ok('/test/reset',method='POST',body={},base=FIXTURE)
+ db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
+ db("INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at) VALUES('abandoned','x','x',0)")
+ for who,id in [('alice','c:alice'),('bob','si:bob'),('eve','c:eve')]:ok('/test/profile',method='POST',body={'who':who,'changes':{'id':id}},base=FIXTURE)
+ check(ok('/health')['ok'] and ok('/readyz')['ok'],'readiness checks the database')
+ check(ok('/healthz')=={'ok':True},'the program says that it runs')
+ check(call('/v1/no-such-endpoint')[0]==404,'unknown API routes return a JSON 404')
+ check(call('/v1/contacts')[0]==401,'anonymous address-book access refused')
+ if SITE:website_signed_out()
+ for path in ['/','/inbox','/docs/api.md','/assets/x.js']:
+  status,headers,body=page(path,base=BASE);check(status==404 and json.loads(body)['error']['code']=='not_found' and headers['cache-control']=='no-store','the backend serves no pages '+path)
+ tokens={who:ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_'+who})['session_token'] for who in ['alice','bob','eve']}
+ a,b,e=tokens['alice'],tokens['bob'],tokens['eve']
+ check(ok('/v1/me',a)['account']['uuid']==ALICE,'SLT sign-in uses stable Accounts UUID')
+ if SITE:website_signed_in()
  status,headers,_=page('/v1/me','sc_session=ended-session',BASE,origin=PAGES)
  check(status==401 and headers['set-cookie'].startswith('sc_session=;') and 'set-cookie' not in page('/v1/me','sc_session='+a,BASE,origin=PAGES)[1],'an ended browser session loses its cookie and an active one keeps it')
- for method,path in [('GET','/v1/me'),('POST','/v1/messages'),('GET','/auth/start'),('GET','/api/other')]:check(page(path,'sc_signed_in=1',method=method)[0]==404,'the site answers no backend call '+method+' '+path)
  check(ok('/v1/auth/slt',method='POST',body={'slt':'slt_test_alice'})['session_token']==a,'lost SLT response recovers same local session')
  check(ok('/v1/settings',a)=={'mute_unknown':False,'block_unknown':False,'timezone':'Asia/Kolkata'},'both non-contact settings default off; Accounts timezone used')
  check(ok('/v1/settings',e)['timezone']=='UTC','optional timezone falls back to UTC')
@@ -221,10 +234,10 @@ def main():
  wrong=ok('/test/proof',method='POST',body={'who':'alice','receiving_app':'wrong-app','scopes':['contacts.read']},base=FIXTURE)['token']
  check(call('/v1/contacts',wrong,proof=True)[0]==403,'proof for another app is rejected')
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:bobby'}},base=FIXTURE)
- db("UPDATE identities SET updated_at=updated_at-120 WHERE uuid='"+BOB+"'")
+ db("UPDATE identities SET updated_at=updated_at-601 WHERE uuid='"+BOB+"'")
  check(ok('/v1/contacts',a)['items'][0]['account']['id']=='si:bobby','renamed account keeps contact UUID and gets current ID')
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:unasked'}},base=FIXTURE)
- check(ok('/v1/contacts',a)['items'][0]['account']['id']=='si:bobby' and ok('/v1/messages',a)['items'][0]['peer']['id']=='si:bobby','lists do not ask Accounts about the same account again within a minute')
+ check(ok('/v1/contacts',a)['items'][0]['account']['id']=='si:bobby' and ok('/v1/messages',a)['items'][0]['peer']['id']=='si:bobby','lists do not ask Accounts about the same account again within ten minutes')
  ok('/test/profile',method='POST',body={'who':'bob','changes':{'id':'si:bobby'}},base=FIXTURE)
  check(ok('/v1/contacts',a)['items'][0]['note']=='My research partner','ID changes preserve custom contact fields')
  ok('/test/ting',method='POST',body={'fail':True},base=FIXTURE)
@@ -241,6 +254,7 @@ def main():
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+ALICE+"'")
  check(ok('/v1/me',a)['account']['uuid']==ALICE,'refresh recovery advances an already-expired successor')
  ok('/test/profile',method='POST',body={'who':'alice','changes':{'timezone':None}},base=FIXTURE)
+ db("UPDATE identities SET synced_at=synced_at-61 WHERE uuid='"+ALICE+"'")
  check(ok('/v1/settings',a)['timezone']=='UTC','removing Accounts timezone consent returns to UTC')
  check(ok('/v1/messages?limit=1&offset=1',a)['limit']==1,'message pagination returns requested page')
  check(call('/v1/messages?offset=-1',a)[0]==422,'negative pagination rejected')
@@ -273,8 +287,146 @@ def main():
  check(call('/v1/auth/logout',o,'POST',{})[0]==200 and db("SELECT revoked FROM sessions WHERE owner='"+outsider+"'")=='t','sign-out ends the local session even after Accounts has ended its own')
  eventually(lambda:db("SELECT count(*) FROM oauth_flows WHERE state_hash='abandoned'")=='0','abandoned sign-in attempts are purged')
  interface_access(a,b)
+ many_people()
+ every_call()
  browser_session(a) # Signs Alice out everywhere, so it comes last.
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
+
+def app_access(who,**more):return ok('/test/app-access',method='POST',body={'who':who,**more},base=FIXTURE)['access_token']
+
+def many_people():
+ """A list of people in one call, and how often Accounts is asked for it."""
+ ok('/test/directory',method='POST',body={'enabled':True},base=FIXTURE)
+ crowd=ok('/test/people',method='POST',body={'count':150},base=FIXTURE)
+ me=app_access('outsider');db("UPDATE identities SET updated_at=0,synced_at=0 WHERE public_id='c:outsider'");ok('/v1/me',me)
+ def people(ids,token=me,**kw):return call('/v1/lookup',token,'POST',{'ids':ids},**kw)
+ def asked(*about):v=ok('/test/asked',base=FIXTURE);return {k:n for k,n in v.items() if not about or k in about}
+ def costs(expected,label,*a,**kw):
+  # The timed work asks Accounts now and then too, so the best of three counts.
+  for _ in range(3):
+   asked();ok(*a,**kw);cost=asked()
+   if cost==expected:break
+  check(cost==expected,label+' '+str(cost))
+ bob=ok('/v1/lookup?q='+BOB,me)
+ ok('/v1/contacts',me,'POST',{'id':BOB,'name':'My Bob','note':'only mine','trust':9})
+ ok('/v1/relationships/'+EVE,me,'PUT',{'blocked':True})
+ asked()
+ status,v=people([BOB,'c:eve',' '+crowd[0]+' ','c:nobody','not an id',str(uuid.uuid4())])
+ check(status==200 and [x['query'] for x in v['items']][:5]==[BOB,'c:eve',crowd[0],'c:nobody','not an id'],'many people are answered in the order of their IDs')
+ one,two,three,*broken=v['items']
+ check(one['contact']==ok('/v1/contacts/'+BOB,me) and one['account']['id']==bob['id'] and (one['muted'],one['blocked'])==(False,False),'a saved person has the whole contact')
+ check(two['contact'] is None and two['account']['uuid']==EVE and two['blocked'] and three['contact'] is None and three['account']['display_name']=='Person 0' and not three['blocked'],'people who are not saved have a name, and whether they are blocked')
+ check([x['error']['code'] for x in broken]==['account_not_found','invalid_id','account_not_found'] and not any('account' in x for x in broken),'a wrong or unknown ID fails alone')
+ check(asked()['lookup']<=2,'one request to Accounts answers all of them')
+ status,v=people(crowd[:100])
+ first=asked('lookup','people');again=people(crowd[:100]);second=asked('lookup','people','user')
+ check(status==200 and [x['account']['uuid'] for x in v['items']]==crowd[:100] and first=={'lookup':1,'people':99},'100 people are one question to Accounts about those it does not know '+str(first))
+ check(again==(200,v) and second=={},'asking again within ten minutes asks Accounts about nobody')
+ check(people([BOB]*3)[1]['items'][2]['contact']['name']=='My Bob' and len(people(['c:eve','C:EVE'.lower(),EVE])[1]['items'])==3,'the same person can be listed twice')
+ for ids in [[],crowd[:101]]:check(people(ids)[0]==422,'only 1 to 100 people at once '+str(len(ids)))
+ for body in [{},{'ids':BOB},{'ids':[BOB],'more':1},{'ids':[7]}]:check(call('/v1/lookup',me,'POST',body)[0]==422,'a wrong list is refused '+str(body))
+ other=people([BOB,EVE],app_access('eve'))[1]['items']
+ check(other[0]['contact'] is None and not other[1]['blocked'] and 'only mine' not in json.dumps(other),'nobody else sees what I saved')
+ check(people([BOB],None)[0]==401,'nobody asks without a sign-in')
+ for scopes,expected in [(['contacts.read'],200),(['contacts.write'],403),(['messages.read'],403)]:
+  proof=ok('/test/proof',method='POST',body={'who':'outsider','scopes':scopes},base=FIXTURE)['token']
+  check(people([BOB],proof,proof=True)[0]==expected,'another app needs the right to read contacts '+str(scopes))
+ # What one request costs.
+ proof=ok('/test/proof',method='POST',body={'who':'outsider','scopes':['contacts.read']},base=FIXTURE)['token']
+ costs({'proof':1},'a request of another app is one question to Accounts','/v1/contacts',proof,proof=True)
+ costs({'introspect':1},'a request of a signed-in person is one question to Accounts','/v1/settings',me)
+ db("INSERT INTO contacts(owner,peer,name,created_at,updated_at) SELECT '44444444-4444-4444-8444-444444444444',uuid,public_id,0,0 FROM identities WHERE public_id LIKE 'c:crowd%' ON CONFLICT DO NOTHING")
+ db("UPDATE identities SET updated_at=updated_at-601 WHERE public_id LIKE 'c:crowd%'")
+ ok('/test/profile',method='POST',body={'who':'crowd7','changes':{'display_name':'New name'}},base=FIXTURE)
+ asked();total=ok('/v1/contacts?limit=200',me);cost=asked('lookup','people');names=[x['account']['display_name'] for x in total['items']]
+ check(total['total']>=100 and 'New name' in names and cost['lookup']==1 and cost['people']>=99,'a list of 100 contacts asks Accounts once for all their names '+str(cost))
+ costs({'introspect':1},'and not again for the next list','/v1/contacts?limit=200',me)
+ ok('/test/directory',method='POST',body={'enabled':False},base=FIXTURE)
+
+def every_call():
+ """Every call once over HTTP: as it should be, without a sign-in, with somebody else's, and with wrong input."""
+ me,other=app_access('outsider'),app_access('eve')
+ tested=set()
+ def template(path):
+  path=path.split('?')[0]
+  return re.sub(r'^(/v1/(contacts|relationships|messages|photos)/)(?!read$)[^/]+$',r'\1{id}',path)
+ def ask(method,path,body=None,token=me,kind=None):
+  tested.add((method,template(path)))
+  return call(path,token,method,body,str(uuid.uuid4()),kind=kind)
+ def normal(method,path,body=None,**kw):
+  status,v=ask(method,path,body,**kw);check(status==200,'works: '+method+' '+path.split('?')[0]);return v
+ def refused(expected,why,method,path,body=None,**kw):
+  status,v=ask(method,path,body,**kw);check(status==expected and v['error']['code'] if expected!=422 else status==422,why+': '+method+' '+path.split('?')[0]+' '+str(body)[:60])
+ secret='only mine '+uuid.uuid4().hex;PEER=ok('/v1/lookup?q=c:crowd2',me)['uuid']
+ normal('GET','/v1/me')
+ normal('GET','/v1/lookup?q='+BOB);normal('POST','/v1/lookup',{'ids':[BOB]})
+ normal('POST','/v1/contacts',{'id':BOB,'name':secret});normal('PUT','/v1/contacts/'+BOB,{'name':secret,'note':secret})
+ check(normal('GET','/v1/contacts/'+BOB)['note']==secret and secret in str(normal('GET','/v1/contacts?q=only')),'what was saved is there')
+ normal('PUT','/v1/relationships/'+PEER,{'muted':True});normal('GET','/v1/relationships')
+ normal('PATCH','/v1/settings',{'mute_unknown':True});check(normal('GET','/v1/settings')['mute_unknown'],'a setting is saved')
+ ok('/v1/relationships/'+EVE,me,'PUT',{'blocked':False})
+ mine=normal('POST','/v1/messages',{'to':PEER,'body':secret})['id']
+ check(secret in str(normal('GET','/v1/messages')) and secret in str(normal('GET','/v1/conversations')),'a sent message is in both lists')
+ normal('POST','/v1/messages/read',{'all':True})
+ with open('tests/avatar.png','rb') as f:picture=f.read()
+ def upload(token,data):
+  body=b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n'+data+b'\r\n--x--\r\n';tested.add(('POST','/v1/photos'))
+  r=urllib.request.Request(at(BASE)+'/v1/photos',data=body,headers={'Content-Type':'multipart/form-data; boundary=x',**({'Authorization':'Bearer '+token} if token else {})})
+  try:
+   with urllib.request.urlopen(r,timeout=20) as f:return f.status,json.load(f)
+  except urllib.error.HTTPError as e:return e.code,json.load(e)
+ status,photo=upload(me,picture);check(status==200,'works: POST /v1/photos')
+ tested.add(('GET','/v1/photos/{id}'));r=urllib.request.Request(at(BASE)+photo['url'],headers={'Authorization':'Bearer '+me})
+ with urllib.request.urlopen(r,timeout=20) as f:check(f.read(4)==b'\x89PNG','works: GET /v1/photos/{id}')
+ normal('POST','/v1/notifications/subscription')
+ # The developer portal has its own kind of sign-in, and the person turns the connection on.
+ portal=app_access('outsider',app='developer');connection='/v1/integrations/developer/connection'
+ dev=dict(token=portal,kind='Developer')
+ check(not normal('GET',connection,**dev)['connected'],'the developer portal is not connected before it is asked for')
+ refused(403,'not connected','GET','/v1/contacts',**dev)
+ normal('POST',connection,**dev);check(secret in str(normal('GET','/v1/contacts',**dev)),'the connected developer portal reads the contacts')
+ check('blocked' not in normal('POST','/v1/lookup',{'ids':[PEER]},**dev)['items'][0],'it does not learn who is muted or blocked')
+ for path in ['/v1/messages','/v1/settings','/v1/relationships']:refused(403,'not for the developer portal','GET',path,**dev)
+ normal('GET','/v1/integrations/developer/lookup?q='+BOB,**dev);normal('DELETE',connection,**dev)
+ refused(403,'disconnected','GET','/v1/contacts',**dev)
+ for app,who in [('dm','dm.contact.check'),('briefcase','briefcase.share.check')]:
+  path='/v1/integrations/'+('dm/contact-check' if app=='dm' else 'briefcase/share-check');pair={'recipient':BOB,'sender':EVE}
+  def proof(issuer,scope=who):return ok('/test/proof',method='POST',body={'issuing_app':issuer,'kind':'app_verification','scopes':[scope,'recipient:'+BOB,'sender:'+EVE]},base=FIXTURE)['token']
+  check(normal('POST',path,pair,token=proof(app),kind='Proof')=={'saved':False},'answers only yes or no')
+  refused(401,'no sign-in','POST',path,pair,token=None);refused(403,'another app','POST',path,pair,token=proof('ring'),kind='Proof')
+  refused(403,'another pair','POST',path,{'recipient':ALICE,'sender':EVE},token=proof(app),kind='Proof');refused(422,'wrong input','POST',path,{'recipient':BOB},token=proof(app),kind='Proof')
+ # Without a sign-in, with one that Accounts does not know, and with the sign-in of a neighbour app.
+ things=[('GET','/v1/me',None),('GET','/v1/lookup?q='+BOB,None),('POST','/v1/lookup',{'ids':[BOB]}),('GET','/v1/contacts',None),('POST','/v1/contacts',{'id':BOB,'name':'x'}),('GET','/v1/contacts/'+BOB,None),('PUT','/v1/contacts/'+BOB,{'name':'x'}),('DELETE','/v1/contacts/'+BOB,None),('GET','/v1/relationships',None),('PUT','/v1/relationships/'+BOB,{'muted':True}),('GET','/v1/settings',None),('PATCH','/v1/settings',{'mute_unknown':False}),('GET','/v1/messages',None),('POST','/v1/messages',{'to':BOB,'body':'x'}),('GET','/v1/conversations',None),('POST','/v1/messages/read',{'all':True}),('DELETE','/v1/messages/'+mine,None),('GET','/v1/photos/'+photo['id'],None),('POST','/v1/notifications/subscription',None)]
+ for method,path,body in things+[('GET',connection,None),('POST',connection,None),('DELETE',connection,None),('GET','/v1/integrations/developer/lookup?q='+BOB,None),('POST','/v1/auth/logout',{})]:
+  refused(401,'no sign-in',method,path,body,token=None)
+ for method,path,body in things:refused(401,'unknown sign-in',method,path,body,token='made-up')
+ for method,path,body in things:refused(401,'sign-in for another app',method,path,body,token=portal)
+ for method in ['GET','POST','DELETE']:refused(401,'sign-in for another app',method,connection,None,token=me,kind='Developer')
+ check(upload(None,picture)[0]==401 and upload('made-up',picture)[0]==401,'no photo without a sign-in')
+ # Somebody else, properly signed in, sees and changes nothing of mine.
+ for path in ['/v1/contacts','/v1/relationships','/v1/messages','/v1/conversations','/v1/settings']:
+  v=ok(path,other);check(secret not in str(v) and PEER not in str(v) and not v.get('mute_unknown'),"somebody else's sign-in shows nothing of mine: "+path)
+ for method,path in [('GET','/v1/contacts/'+BOB),('DELETE','/v1/contacts/'+BOB),('DELETE','/v1/messages/'+mine),('GET',photo['url'])]:refused(404,"somebody else's sign-in",method,path,token=other)
+ check(call('/v1/contacts',other,'POST',{'id':BOB,'name':'x','photo_id':photo['id']})[0]==422,"somebody else can't use my photo")
+ # Wrong input.
+ for method,path,body in [('GET','/v1/lookup',None),('GET','/v1/lookup?q=nobody!',None),('POST','/v1/lookup',{'ids':[]}),('GET','/v1/contacts?offset=-1',None),('POST','/v1/contacts',{'name':'x'}),('POST','/v1/contacts',{'id':BOB,'name':' '}),('POST','/v1/contacts',{'id':'nobody!','name':'x'}),('PUT','/v1/contacts/'+BOB,{'name':'x','birthday_day':31,'birthday_month':2}),('PUT','/v1/contacts/'+BOB,{'name':'x','surprise':1}),('GET','/v1/contacts/no!',None),('PUT','/v1/relationships/'+BOB,{'muted':'yes'}),('PATCH','/v1/settings',{'surprise':True}),('GET','/v1/messages?offset=-1',None),('GET','/v1/conversations?offset=-1',None),('POST','/v1/messages',{'to':BOB,'body':' '}),('POST','/v1/messages',{'to':BOB,'body':'x'*10001}),('POST','/v1/messages/read',{'ids':['x']*1001})]:
+  refused(422,'wrong input',method,path,body)
+ check(call('/v1/messages',me,'POST',{'to':BOB,'body':'x'})[0]==422,'a message needs a key, so that sending it again is safe')
+ check([upload(me,data)[0] for data in [b'not a picture',b'']]==[422,422] and upload(me,b'x'*(5*1024*1024+1))[0]==413,'what is not a picture, or too big, is refused')
+ refused(422,'wrong input','GET','/v1/integrations/developer/lookup?q=nobody!',**dev)
+ for method,path in [('GET','/v1/photos/none'),('DELETE','/v1/messages/none'),('DELETE','/v1/contacts/none')]:refused(404,'nothing there',method,path)
+ # Signing in and out.
+ status,v=ask('POST','/v1/auth/slt',{'slt':'slt_test_crowd1'},None);check(status==200,'works: POST /v1/auth/slt')
+ refused(422,'wrong input','POST','/v1/auth/slt',{},token=None);refused(401,'unknown sign-in','POST','/v1/auth/slt',{'slt':'slt_test_nobody'},token=None)
+ normal('POST','/v1/auth/logout',{},token=v['session_token']);refused(401,'signed out','GET','/v1/me',token=v['session_token'])
+ for path in ['/healthz','/readyz','/health']:normal('GET',path,token=None)
+ check(page('/auth/start',base=BASE)[0]==303 and page('/auth/callback',base=BASE)[0]==400,'a browser sign-in starts, and a wrong return is refused')
+ tested|={('GET','/auth/start'),('GET','/auth/callback')}
+ normal('DELETE','/v1/messages/'+mine);normal('DELETE','/v1/contacts/'+BOB);refused(404,'already gone','DELETE','/v1/contacts/'+BOB)
+ # A new address in the code without a test here is a failure.
+ source=''.join(open(f).read().split('#[cfg(test)]')[0] for f in glob.glob('crates/server/src/*.rs'))
+ routes=set(re.findall(r'\.route\(\s*"([^"]+)"',source))
+ check(len(routes)>=20 and routes=={path for _,path in tested},'every address of the backend was asked '+str(routes^{path for _,path in tested}))
 
 def browser_session(session):
     """The website's browser code uses the session cookie from its own address, and no other site can."""
@@ -295,7 +447,7 @@ def browser_session(session):
     for path in ["/v1/settings", "/v1/auth/logout"]:
         for origin, expected in [(PAGES, "true"), ("https://evil.example", None)]:
             request = urllib.request.Request(
-                BASE + path,
+                at(BASE) + path,
                 headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
                 method="OPTIONS",
             )
@@ -309,7 +461,7 @@ def browser_session(session):
     login = headers["set-cookie"].split(";")[0]
     asked = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)
     check(
-        headers["location"].startswith(FIXTURE + "/authorize?")
+        headers["location"].startswith(ACCOUNTS + "/authorize?")
         and asked["intent"] == ["signup"]
         and asked["redirect_uri"] == [BACKEND + "/auth/callback"],
         "sign-in opens the page Accounts names and returns to the backend",
@@ -407,7 +559,7 @@ def interface_access(alice_session, bob_session):
 
     def raw(path, method, headers, data=None):
         req = urllib.request.Request(
-            BASE + path, method=method, data=data, headers={"Origin": origin, **headers}
+            at(BASE) + path, method=method, data=data, headers={"Origin": origin, **headers}
         )
         try:
             return urllib.request.urlopen(req, timeout=20)
@@ -415,7 +567,7 @@ def interface_access(alice_session, bob_session):
             return err
 
     auth = {"Authorization": "Bearer " + token}
-    for path, source in [
+    for path, source in SITE and [
         ("/docs/api.md", "docs/API.md"),
         ("/docs/openapi.yaml", "web/public/docs/openapi.yaml"),
     ]:

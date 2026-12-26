@@ -14,11 +14,16 @@ DEFAULT_ACCOUNTS=copy.deepcopy(ACCOUNTS)
 DIRECTORY=False
 EXPIRE_REFRESH=False
 INTROSPECTION={}
+APPS={} # Access tokens that belong to another app than Contacts.
 TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=set();TYPES={};RECEIVERS={};DELIVERIES={};FAIL_TING=False;FAIL_HISTORY=False;LOCK=threading.RLock()
 # How long a token lasts, how long Accounts takes to answer, and which exchanges it is working on.
 LIFE=1800;SLOW=0;BUSY=set()
 # Every notification and subscription that was accepted, repeated ones too, and which copy of Contacts sent it.
 HANDOFFS=[]
+# How often each call of Accounts was used, and how many people were asked about.
+ASKED={}
+def asked(what,n=1):
+ with LOCK:ASKED[what]=ASKED.get(what,0)+n
 def valid_type(name):return isinstance(name,str) and re.fullmatch(r'silicon-contacts\.[A-Za-z0-9]+',name) is not None
 def matches_schema(value,schema):
  # The fixture implements the JSON Schema keywords used by Contacts' catalog.
@@ -43,6 +48,9 @@ def issue(who):
  MEMBERS.setdefault(who,{'status':'active','granted_scopes':['profile','timezone']})
  return {'access_token':token,'refresh_token':refresh,'expires_in':LIFE,'access_token_expires_at':(datetime.now(timezone.utc)+timedelta(seconds=LIFE)).isoformat(),'token_type':'Bearer','account':profile(who)}
 def profile(who):return {'pfp_url':'',**ACCOUNTS[who],'status':'active','membership_id':'silicon-contacts:'+ACCOUNTS[who]['uuid'],'version':1}
+def summary(needle):
+ who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
+ return who and {k:v for k,v in profile(who).items() if k in (['uuid','id','kind','status','display_name','pfp_url'] if DIRECTORY else ['uuid','id','kind','status'])}
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def respond(self,status,value):
@@ -61,19 +69,24 @@ class Handler(BaseHTTPRequestHandler):
    code='code_'+uuid.uuid4().hex;CODES[code]={'who':q['who'][0],'challenge':q['code_challenge'][0],'redirect':q['redirect_uri'][0]}
    self.send_response(302);self.send_header('location',q['redirect_uri'][0]+'?'+urlencode({'code':code,'state':q['state'][0]}));self.end_headers();return
   if p=='/test/handoffs':return self.respond(200,HANDOFFS)
+  if p=='/test/asked':
+   with LOCK:v=dict(ASKED);ASKED.clear()
+   return self.respond(200,v)
   if p=='/test/events':return self.respond(200,list(EVENTS.values()))
   if p=='/test/types':return self.respond(200,list(TYPES.values()))
   if p=='/test/deliveries':return self.respond(200,DELIVERIES.get(q['session_id'][0],[]))
   if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS)})
   if p.startswith('/v1/apps/silicon-contacts/users/'):
+   asked('user')
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle),None)
    return self.respond(200,{**profile(who),**MEMBERS[who]}) if who in MEMBERS else self.fail(404,'user_not_found')
   if p=='/v1/userinfo':
-   who=TOKENS.get(self.headers.get('authorization','').removeprefix('Bearer '))
-   return self.respond(200,profile(who)) if who else self.fail(401,'invalid_token')
+   asked('userinfo');token=self.headers.get('authorization','').removeprefix('Bearer ');who=TOKENS.get(token)
+   if not who:return self.fail(401,'invalid_token')
+   uuid_=ACCOUNTS[who]['uuid'];return self.respond(200,{**profile(who),'sub':uuid_,'membership_id':APPS.get(token,'silicon-contacts')+':'+uuid_})
   if p.startswith('/v1/accounts/'):
-   needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle or v['id']==needle),None)
-   return self.respond(200,{k:v for k,v in profile(who).items() if k in (['uuid','id','kind','status','display_name','pfp_url'] if DIRECTORY else ['uuid','id','kind','status'])}) if who else self.fail(404,'account_not_found')
+   asked('lookup');asked('people');found=summary(p.rsplit('/',1)[1])
+   return self.respond(200,found) if found else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
  def accepted(self,what):HANDOFFS.append({'what':what,'from':self.client_address[0]})
  def exchange(self,body,key,fingerprint):
@@ -98,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
   p=urlparse(self.path).path;raw=self.rfile.read(int(self.headers.get('content-length',0)))
   body=json.loads(raw or b'{}') if 'json' in self.headers.get('content-type','') else {k:v[0] for k,v in parse_qs(raw.decode()).items()}
   if p=='/test/reset':
-   for store in [TOKENS,REFRESH,INTROSPECTION,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES,HANDOFFS]:store.clear()
+   for store in [TOKENS,APPS,ASKED,REFRESH,INTROSPECTION,CODES,RECEIPTS,PROOFS,EVENTS,MEMBERS,SUBS,RECEIVERS,DELIVERIES,HANDOFFS]:store.clear()
    ACCOUNTS.clear();ACCOUNTS.update(copy.deepcopy(DEFAULT_ACCOUNTS));FAIL_TING=False;FAIL_HISTORY=False;EXPIRE_REFRESH=False;DIRECTORY=False;LIFE=1800;SLOW=0
    return self.respond(200,{'ok':True})
   if p=='/test/accounts':LIFE=body.get('life',LIFE);SLOW=body.get('slow',SLOW);return self.respond(200,{'ok':True})
@@ -112,7 +125,12 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/app-access':
    pair=issue(body['who'])
    INTROSPECTION[pair['access_token']]=body.get('introspection',{})
+   if 'app' in body:APPS[pair['access_token']]=body['app'];INTROSPECTION[pair['access_token']]={'client_id':body['app']}
    return self.respond(200,pair)
+  if p=='/test/people':
+   # Many made-up people, for lists.
+   for n in range(body['count']):ACCOUNTS[f'crowd{n}']={'uuid':str(uuid.uuid5(uuid.NAMESPACE_OID,f'crowd{n}')),'id':f'c:crowd{n}','display_name':f'Person {n}','kind':'carbon'}
+   return self.respond(200,[ACCOUNTS[f'crowd{n}']['uuid'] for n in range(body['count'])])
   if p=='/test/member':MEMBERS[body['who']].update(body['changes']);return self.respond(200,{'ok':True})
   if p=='/test/proof':
    token='sap_'+uuid.uuid4().hex;PROOFS[token]={'valid':True,'proof_id':str(uuid.uuid4()),'kind':body.get('kind','user_verification'),'expires_at':'2099-01-01T00:00:00Z','issuing_app':{'app_id':body.get('issuing_app','test-notes')},'receiving_app':{'app_id':body.get('receiving_app','silicon-contacts')},'user':profile(body['who']) if body.get('kind') != 'app_verification' else None,'scopes':body['scopes']};return self.respond(200,{'token':token})
@@ -129,7 +147,13 @@ class Handler(BaseHTTPRequestHandler):
     if key:BUSY.add(key)
    try:time.sleep(SLOW);return self.exchange(body,key,fingerprint)
    finally:BUSY.discard(key)
+  if p=='/v1/accounts/lookup':
+   needles=body['accounts'];asked('lookup');asked('people',len(needles))
+   if not 1<=len(needles)<=100:return self.fail(422,'validation_failed')
+   answers=[(needle,summary(needle)) for needle in needles]
+   return self.respond(200,{'items':[{'query':needle,**({'account':found} if found else {'error':{'code':'account_not_found','message':'account_not_found'}})} for needle,found in answers]})
   if p=='/v1/oauth/introspect':
+   asked('introspect')
    time.sleep(SLOW)
    token=body['token'];who=TOKENS.get(token) or REFRESH.get(token)
    if not who:return self.respond(200,{'active':False})
@@ -144,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
    for token in list(REFRESH):
     if REFRESH[token]==who:REFRESH.pop(token)
    return self.respond(200,{})
-  if p=='/v1/proofs/verify':return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
+  if p=='/v1/proofs/verify':asked('proof');return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
   if p in ['/v1/proofs/app-verification','/v1/proofs/user-verification']:return self.respond(200,{'proof_token':'sap_fixture','scopes':body['scopes']})
   if p.endswith('/types'):
    if not valid_type(body.get('type')) or not isinstance(body.get('schema'),(dict,bool)) or not body.get('description'):return self.fail(422,'invalid_request')

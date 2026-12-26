@@ -9,8 +9,8 @@ concurrency:
   group: pod-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  pod:
-    name: Two copies
+  rust:
+    name: Rust tests
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     services:
@@ -30,9 +30,24 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked -p silicon-contacts-server --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # One at a time: two tests share this database and one of them empties it.
-      - run: cargo test --locked -p silicon-contacts-server -- --test-threads=1
+      - run: cargo test --locked --workspace -- --test-threads=1
         env:
           CONTACTS_TEST_DATABASE_URL: postgres://contacts@127.0.0.1:5468/contacts_scheduler_test
-      - run: bash deploy/pods/two-copies.sh
+  image:
+    name: The image, as two copies
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - uses: Swatinem/rust-cache@v2
+      - run: docker build -t contacts-pods .
+      - run: cargo build --locked -p silicon-contacts-cli
+      - name: Every call of the API
+        run: bash deploy/pods/api-test.sh contacts-pods
+      - name: Two copies
+        run: bash deploy/pods/two-copies.sh contacts-pods

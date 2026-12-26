@@ -11,7 +11,8 @@ A pod is one running copy of the backend in its own small box. Kubernetes starts
 | [Dockerfile](../../Dockerfile) | Builds the image: the program, and nothing else |
 | [pod.yaml](../pod.yaml) | What the program needs, for the infrastructure project |
 | [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one |
-| [pod.yml](../../.github/workflows/pod.yml) | Runs that test on GitHub for the branch `next/pods` |
+| [api-test.sh](api-test.sh) | Asks the finished image every call of the API, with two copies taking turns |
+| [pod.yml](../../.github/workflows/pod.yml) | Runs both tests and the Rust tests on GitHub for the branch `next/pods` |
 
 ## How it works
 
@@ -49,6 +50,23 @@ It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts a
 4. Both copies start again with nothing kept, and everything is still there.
 
 Left out, because Contacts has none: live connections, and files outside the database.
+
+The complete test of the API runs against the same image. Each request goes to the other copy than the one before it:
+
+```sh
+cargo build --locked -p silicon-contacts-cli
+bash deploy/pods/api-test.sh contacts-pods
+```
+
+It asks every call as it should be, without a sign-in, with somebody else's, and with wrong input. A new address in the code without a test there is a failure. It also counts how often Contacts asks Accounts.
+
+## What Contacts asks Accounts
+
+All people who use Contacts share its limit of 600 lookups a minute at Accounts, so it asks as little as it can:
+
+- **Each request: one question,** whether the sign-in or proof still counts. So a sign-out works at once. The person's own name and time zone are read once a minute.
+- **Lists:** names and pictures are read again after ten minutes, for up to 100 people in one question.
+- **Saving a contact, sending a message, and `GET /v1/lookup`** always ask about that one person.
 
 ## Settings
 
