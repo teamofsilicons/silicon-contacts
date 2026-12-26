@@ -16,7 +16,7 @@ const PROFILE_SECONDS: i64 = 600;
 const PEOPLE: usize = 100;
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/v1/lookup", get(lookup))
+        .route("/v1/lookup", get(lookup).post(people))
         .route("/v1/contacts", get(contacts).post(save_contact))
         .route(
             "/v1/contacts/{id}",
@@ -108,6 +108,100 @@ async fn lookup(
     Ok(Json(
         auth::resolve(&app, q.q.as_deref().unwrap_or("")).await?,
     ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct People {
+    ids: Vec<String>,
+}
+/// Up to 100 people in one call: who each of them is, what the caller saved about them, and whether they
+/// are muted or blocked. The answers have the order of the IDs, and one that cannot be found fails alone.
+/// As in lists, the name of a UUID can be ten minutes old. A `c:id` or `si:id` can move to another
+/// account, so Accounts is always asked who has it now.
+async fn people(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(People { ids }): Json<People>,
+) -> Result<Json<Value>> {
+    let a = auth::actor(&app, &h, "contacts.read").await?;
+    if !(1..=PEOPLE).contains(&ids.len()) {
+        return Err(Error::new(
+            422,
+            "invalid_ids",
+            "List between 1 and 100 IDs.",
+        ));
+    }
+    let ids: Vec<&str> = ids.iter().map(|id| id.trim()).collect();
+    let remembered: HashMap<String, Value> =
+        sqlx::query("SELECT uuid,profile FROM identities WHERE uuid=ANY($1) AND updated_at>$2")
+            .bind(&ids)
+            .bind(now() - PROFILE_SECONDS)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("uuid"), saved_profile(r)))
+            .collect();
+    let unknown: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !remembered.contains_key(*id))
+        .collect();
+    let mut asked = auth::resolve_many(&app, &unknown).await?.into_iter();
+    let found: Vec<Result<Value>> = ids
+        .iter()
+        .map(|id| match remembered.get(*id) {
+            Some(profile) => Ok(profile.clone()),
+            None => {
+                let answer = asked.next().unwrap_or_else(|| Err(internal()))?;
+                Ok(auth::public_profile(&answer))
+            }
+        })
+        .collect();
+    let uuids: Vec<&str> = found
+        .iter()
+        .flatten()
+        .filter_map(|account| account["uuid"].as_str())
+        .collect();
+    let saved: HashMap<String, Value> =
+        sqlx::query(concat!(contact_select!(), "c.owner=$1 AND c.peer=ANY($2)"))
+            .bind(&a.uuid)
+            .bind(&uuids)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("peer"), contact_json(r)))
+            .collect();
+    let rules: HashMap<String, (bool, bool)> = if developer::connection_used(&h) {
+        HashMap::new()
+    } else {
+        sqlx::query("SELECT peer,muted,blocked FROM relationships WHERE owner=$1 AND peer=ANY($2)")
+            .bind(&a.uuid)
+            .bind(&uuids)
+            .fetch_all(&app.db)
+            .await?
+            .iter()
+            .map(|r| (r.get("peer"), (r.get("muted"), r.get("blocked"))))
+            .collect()
+    };
+    let items: Vec<Value> = ids
+        .iter()
+        .zip(found)
+        .map(|(id, account)| match account {
+            Ok(account) => {
+                let uuid = account["uuid"].as_str().unwrap_or_default();
+                let contact = saved.get(uuid);
+                let mut item = json!({"query":id,"account":account,"contact":contact});
+                if !developer::connection_used(&h) {
+                    let (muted, blocked) = rules.get(uuid).copied().unwrap_or_default();
+                    item["muted"] = muted.into();
+                    item["blocked"] = blocked.into();
+                }
+                item
+            }
+            Err(e) => json!({"query":id,"error":{"code":e.code,"message":e.message}}),
+        })
+        .collect();
+    Ok(Json(json!({"items":items})))
 }
 
 /// Asks Accounts about the listed accounts that it was not asked about in the last ten minutes.

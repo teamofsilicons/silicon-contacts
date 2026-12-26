@@ -66,8 +66,11 @@ enum Command {
     #[command(subcommand)]
     Config(Config),
     /// Resolve a c:id or si:id to its permanent account identity.
+    ///
+    /// With several IDs, it also shows what you saved about each of them.
     Lookup {
-        id: String,
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
     },
 }
 #[derive(Subcommand)]
@@ -425,7 +428,10 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                     .await?
             }
         },
-        Command::Lookup { id } => client.lookup(&id).await?,
+        Command::Lookup { ids } => match &ids[..] {
+            [id] => client.lookup(id).await?,
+            ids => client.lookup_many(ids).await?,
+        },
         Command::Login { .. } | Command::Accounts | Command::Config(_) => unreachable!(),
     };
     Ok(v)

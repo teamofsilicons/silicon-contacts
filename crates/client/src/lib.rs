@@ -146,6 +146,19 @@ impl Client {
         self.request("GET", &format!("/v1/lookup?{query}"), None, None)
             .await
     }
+    /// Any number of people at once, by c:id, si:id or UUID: who they are, the saved contact, and whether
+    /// they are muted or blocked. The answers have the order of `ids`; one that cannot be found has an
+    /// `error` instead. Asks once for every 100 IDs.
+    pub async fn lookup_many(&self, ids: &[String]) -> Result<Value> {
+        let mut items = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(100) {
+            let v = self
+                .request("POST", "/v1/lookup", Some(json!({"ids":ids})), None)
+                .await?;
+            items.extend(v["items"].as_array().cloned().unwrap_or_default());
+        }
+        Ok(json!({"items":items}))
+    }
     pub async fn contacts(&self) -> Result<Value> {
         self.all("/v1/contacts").await
     }
