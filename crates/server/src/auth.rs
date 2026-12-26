@@ -134,8 +134,12 @@ fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
 #[derive(Clone)]
 pub struct Actor {
     pub uuid: String,
+    /// Only complete for `/v1/me`. Everything else needs to know who asks, not what they are called.
     pub profile: Value,
 }
+/// How long a person's own name and time zone stand before Accounts is asked again. Whether they may
+/// still come in is asked on every request.
+const OWN_PROFILE_SECONDS: i64 = 60;
 // This cache is shared by address books. Never put consented private profile fields in it.
 pub fn public_profile(profile: &Value) -> Value {
     let mut result = serde_json::Map::new();
@@ -146,18 +150,20 @@ pub fn public_profile(profile: &Value) -> Value {
     }
     Value::Object(result)
 }
-/// Every request passes through here, so an unchanged identity is written at most every 30 seconds.
+/// Saves what Accounts says about one person. If nothing changed, it is written at most every 30 seconds.
+/// With a time zone, it is their own profile.
 pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     let uuid = string(profile, "uuid")?;
     let id = string(profile, "id")?;
     let tz = profile["timezone"].as_str().unwrap_or("UTC");
     sqlx::query(
-        "WITH saved AS (INSERT INTO identities(uuid,public_id,profile,timezone,updated_at) \
-         VALUES($1,$2,$3,$4,$5) \
+        "WITH saved AS (INSERT INTO identities(uuid,public_id,profile,timezone,updated_at,synced_at) \
+         VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN $5 ELSE 0 END) \
          ON CONFLICT(uuid) DO UPDATE SET public_id=$2,profile=$3,updated_at=$5,\
-         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END \
+         timezone=CASE WHEN $6 THEN $4 ELSE identities.timezone END,\
+         synced_at=CASE WHEN $6 THEN $5 ELSE identities.synced_at END \
          WHERE identities.updated_at<$5-30 OR identities.public_id<>$2 OR identities.profile<>$3 \
-         OR ($6 AND identities.timezone<>$4)) \
+         OR ($6 AND (identities.timezone<>$4 OR identities.synced_at<$5-30))) \
          INSERT INTO settings(owner) VALUES($1) ON CONFLICT DO NOTHING",
     )
     .bind(uuid)
@@ -170,24 +176,35 @@ pub async fn identity(app: &App, profile: &Value) -> Result<()> {
     .await?;
     Ok(())
 }
-/// Bind live access and userinfo to the same permanent owner before writing any profile data.
-pub async fn sync_identity(app: &App, access_token: &str) -> Result<Value> {
-    // Asked together to save a round trip, but nothing is read from userinfo until the token checks out.
-    let accounts = app.app();
-    let (live, info) = tokio::join!(
-        accounts.introspect(access_token),
-        accounts.userinfo(access_token)
-    );
-    let live = live?;
+/// Whether Accounts said who this person is within the last minute. `own`: from their own sign-in.
+async fn known(app: &App, uuid: &str, own: bool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM identities \
+         WHERE uuid=$1 AND CASE WHEN $2 THEN synced_at ELSE updated_at END>$3)",
+    )
+    .bind(uuid)
+    .bind(own)
+    .bind(now() - OWN_PROFILE_SECONDS)
+    .fetch_one(&app.db)
+    .await?)
+}
+/// Whose access token this is. Accounts checks the token every time.
+async fn access_owner(app: &App, access_token: &str) -> Result<String> {
+    let live = app.app().introspect(access_token).await?;
     if !live.active
         || live.token_type.as_deref() != Some("access_token")
         || live.client_id.as_deref() != Some(&app.config.app_id)
-        || live.sub.as_deref().is_none_or(str::is_empty)
     {
         return Err(invalid_access());
     }
-    let info = info?;
-    if live.sub.as_deref() != Some(info.account.uuid.as_str()) {
+    live.sub
+        .filter(|sub| !sub.is_empty())
+        .ok_or_else(invalid_access)
+}
+/// Bind live access and userinfo to the same permanent owner before writing any profile data.
+async fn own_profile(app: &App, access_token: &str, owner: &str) -> Result<Value> {
+    let info = app.app().userinfo(access_token).await?;
+    if info.account.uuid != owner {
         return Err(invalid_access());
     }
     let timezone = info
@@ -334,10 +351,11 @@ fn expiry(v: &Value) -> i64 {
         .unwrap_or(now() + v["expires_in"].as_i64().unwrap_or(0))
 }
 pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
-    if h.get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Developer "))
-    {
+    caller(app, h, scope, false).await
+}
+/// Who sends this request. `whole`: with everything Accounts says about them now.
+async fn caller(app: &App, h: &HeaderMap, scope: &str, whole: bool) -> Result<Actor> {
+    if crate::developer::connection_used(h) {
         if !matches!(scope, "contacts.read" | "contacts.write") {
             return Err(Error::new(
                 403,
@@ -365,7 +383,11 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
                         "A user verification proof is required.",
                     )
                 })?;
-                let profile = resolve(app, &user.uuid).await?;
+                let profile = if !whole && known(app, &user.uuid, false).await? {
+                    Value::Null
+                } else {
+                    resolve(app, &user.uuid).await?
+                };
                 return Ok(Actor {
                     uuid: user.uuid,
                     profile,
@@ -389,30 +411,32 @@ pub async fn actor(app: &App, h: &HeaderMap, scope: &str) -> Result<Actor> {
             .fetch_one(&app.db)
             .await?;
         if !local {
-            return access_actor(app, &token).await;
+            return access_actor(app, &token, whole).await;
         }
         if foreign_origin(app, h) {
             return Err(invalid_origin());
         }
     }
     let value = tokens(app, &session_hash).await?;
-    access_actor(app, string(&value, "access_token")?).await
+    access_actor(app, string(&value, "access_token")?, whole).await
 }
-async fn access_actor(app: &App, access: &str) -> Result<Actor> {
-    let profile = sync_identity(app, access).await?;
-    Ok(Actor {
-        uuid: string(&profile, "uuid")?.into(),
-        profile,
-    })
+pub async fn access_actor(app: &App, access: &str, whole: bool) -> Result<Actor> {
+    let uuid = access_owner(app, access).await?;
+    let profile = if !whole && known(app, &uuid, true).await? {
+        Value::Null
+    } else {
+        own_profile(app, access, &uuid).await?
+    };
+    Ok(Actor { uuid, profile })
 }
 async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
-    let profile = sync_identity(app, string(v, "access_token")?).await?;
+    let owner = access_actor(app, string(v, "access_token")?, true).await?;
     sqlx::query(
         "INSERT INTO sessions(hash,owner,tokens,created_at,expires_at,issuer) \
          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(hash) DO NOTHING",
     )
     .bind(hash(token))
-    .bind(string(&profile, "uuid")?)
+    .bind(&owner.uuid)
     .bind(app.seal(v)?)
     .bind(now())
     .bind(expiry(v))
@@ -546,7 +570,7 @@ async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Val
     ))
 }
 pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
-    match actor(&app, &h, "contacts.read").await {
+    match caller(&app, &h, "contacts.read", true).await {
         Ok(a) => Ok(Json(json!({"account":a.profile,"app_id":app.config.app_id})).into_response()),
         Err(e)
             if e.status == 401
@@ -567,7 +591,7 @@ pub async fn me(State(app): State<App>, h: HeaderMap) -> Result<Response> {
 }
 pub async fn subscribe(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let access = bearer(&h).ok_or_else(invalid_access)?;
-    let owner = access_actor(&app, access).await?;
+    let owner = access_actor(&app, access, false).await?;
     worker::register_subscription(&app, &owner.uuid, access, true).await?;
     Ok(Json(json!({"subscribed":true})))
 }

@@ -102,12 +102,15 @@ async fn lookup(
     ))
 }
 
-pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
-    if headers
+/// Whether the developer portal asks, which may not see who is muted or blocked.
+pub fn connection_used(headers: &HeaderMap) -> bool {
+    headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("Developer "))
-    {
+}
+pub fn deny_relationships(headers: &HeaderMap) -> Result<()> {
+    if connection_used(headers) {
         return Err(Error::new(
             403,
             "insufficient_scope",

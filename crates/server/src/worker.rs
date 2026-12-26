@@ -118,7 +118,7 @@ async fn enroll(app: &App) -> Result<()> {
 async fn subscribe(app: &App, owner: &str, session_hash: &str) -> Result<()> {
     let v = auth::tokens(app, session_hash).await?;
     let token = string(&v, "access_token")?;
-    auth::sync_identity(app, token).await?;
+    auth::access_actor(app, token, false).await?;
     register_subscription(app, owner, token, false).await
 }
 pub(crate) async fn register_subscription(
