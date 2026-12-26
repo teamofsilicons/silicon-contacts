@@ -1,0 +1,65 @@
+# The Contacts backend in pods
+
+Last updated: 2026-12-26
+
+## What this is
+
+A pod is one running copy of the backend in its own small box. Kubernetes starts more copies when there is much to do and stops them again, so no copy keeps anything for itself. Nothing here is live yet: Contacts still runs on [one server](../README.md).
+
+| File | What it is |
+| --- | --- |
+| [Dockerfile](../../Dockerfile) | Builds the image: the program, and nothing else |
+| [pod.yaml](../pod.yaml) | What the program needs, for the infrastructure project |
+| [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one |
+| [pod.yml](../../.github/workflows/pod.yml) | Runs that test on GitHub for the branch `next/pods` |
+
+## How it works
+
+The program has two commands:
+
+- **`migrate`** updates the database and ends. It runs once before an update. The version before it is still working at that moment, so a release only adds tables and columns. A later one may remove them.
+- **`serve`** answers requests on port 8080 with plain HTTP. HTTPS ends in front of the pod.
+
+**Everything is in Postgres:** sign-ins that are under way, sessions, photos, messages, waiting notifications, and the answers to requests that may be repeated. A copy remembers only what Accounts says about its own address.
+
+**Notifications and reminders** run inside every copy. A waiting notification is locked by the copy that sends it (`FOR UPDATE SKIP LOCKED`). Each round of reminders belongs to the copy that first moves the time forward in the table `timed_work`, once every 30 seconds.
+
+**Renewing a sign-in:** when two copies do it at the same moment, both send Accounts the same key. One gets the new tokens and saves them, the other waits and reads them. No database connection is held during that, or a slow Accounts would block the whole copy.
+
+**Stopping** (`SIGTERM`):
+
+1. `/readyz` says 503 at once, and no new timed work starts.
+2. For 10 seconds the copy still answers new requests, until the load balancer has noticed.
+3. Then it takes no new connection and finishes what is running.
+4. It ends when all is done, and after 25 seconds in any case. A notification that was cut off is sent again by another copy after 30 seconds, with the same key, so Ting shows it once.
+
+**Health:** `/healthz` says that the program runs and asks nobody. `/readyz` also needs the database, but not Accounts or Ting. `/health` is the older public address and stays.
+
+## How to run and test it
+
+```sh
+bash deploy/pods/two-copies.sh
+```
+
+It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts and Ting, and two copies with a read-only disk. It takes about three minutes after the build, opens no port, and removes everything it started. It checks:
+
+1. What one copy saves, the other has at once. The same for a sign-in, also one that starts on one copy and ends on the other.
+2. Notifications and reminders are sent once.
+3. A copy is stopped in the middle of requests, and none of them fails.
+4. Both copies start again with nothing kept, and everything is still there.
+
+Left out, because Contacts has none: live connections, and files outside the database.
+
+## Settings
+
+All are in [.env.example](../../.env.example). `DATABASE_URL`, `CONTACTS_APP_SECRET` and `CONTACTS_ENCRYPTION_KEY` are secret and must be set; `migrate` needs only the first. The others have defaults that are right for production.
+
+## Things that surprise people
+
+- **Every copy needs the same `CONTACTS_ENCRYPTION_KEY`,** and it must be the one the saved sign-ins were made with. With another one, everybody has to sign in again.
+- `migrate` also works when the database is already newer than the program. That is what makes going back to an older version possible.
+- `serve` does not check whether `migrate` has run.
+- Two notifications for the same person can reach Ting in another order when two copies send them. The inbox in Contacts always has the right order.
+- A big photo needs much memory for a moment, so a copy opens one at a time. That is why the memory limit is well above what the program normally uses.
+- RDS certificates come from Amazon's own authority, which is not in the image. `sslmode=require` in `DATABASE_URL` encrypts without checking the certificate; checking it needs Amazon's file and `sslrootcert`.
+- Today's database is on the server's own disk, not on RDS. Going live also means moving it, with the encryption key.

@@ -1,0 +1,9 @@
+# Only what the server is built from. Nothing else can get into the image, or cause a new build.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!migrations
+**/target
+**/.env*
+**/*.md
