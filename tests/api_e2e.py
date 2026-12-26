@@ -392,7 +392,7 @@ def every_call():
  dev=dict(token=portal,kind='Developer')
  check(not normal('GET',connection,**dev)['connected'],'the developer portal is not connected before it is asked for')
  refused(403,'not connected','GET','/v1/contacts',**dev)
- normal('POST',connection,**dev);check(secret in str(normal('GET','/v1/contacts',**dev)),'the connected developer portal reads the contacts')
+ normal('POST',connection,**dev);check(secret in str(normal('GET','/v1/contacts?q=only',**dev)),'the connected developer portal reads the contacts')
  check('blocked' not in normal('POST','/v1/lookup',{'ids':[PEER]},**dev)['items'][0],'it does not learn who is muted or blocked')
  for path in ['/v1/messages','/v1/settings','/v1/relationships']:refused(403,'not for the developer portal','GET',path,**dev)
  normal('GET','/v1/integrations/developer/lookup?q='+BOB,**dev);normal('DELETE',connection,**dev)
