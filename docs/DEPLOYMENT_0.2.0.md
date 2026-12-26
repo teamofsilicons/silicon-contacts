@@ -32,8 +32,7 @@ No database migration.
 
 ## Deployment and verification
 
-- Successful SSM deployment: `471b91bd-7623-49a1-9551-f021012d63a4`. Service check: `1052504d-c112-42a0-82cd-a8769ef06262`.
-- Private backup: `s3://silicon-contacts-production-backups-iqixszwqmy22/backups/predeploy-20261225T022235Z.dump`.
+- A private backup was made first. The deployment and the check of the service succeeded.
 - Previous release on the host: `ed367fcf9384ab67eb355e234cb0d47f598a0a03`. The schema is unchanged, so it can be restored directly.
 - All services were active with no restarts and no warnings or errors logged. Contact, message and identity counts matched those from before the deployment.
 - Public routes, cache and security headers, the refused anonymous, foreign-origin and unproven

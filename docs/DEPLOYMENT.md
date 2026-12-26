@@ -15,13 +15,13 @@ Public service: https://contacts.teamofsilicons.com. Silicon Apps registration `
 
 ## Infrastructure
 
-AWS profile `silicon-deployment`, region `us-east-2`, CloudFormation stack `silicon-contacts-production`. Dedicated `t4g.small` instance `i-05dcb4182d315254b`, Elastic IP `3.128.220.15`, encrypted retained 24 GiB gp3 volume. Stack and instance termination protection are enabled. Only HTTP/HTTPS ingress is public; administration uses SSM and IMDSv2. PostgreSQL and the API listen on loopback.
+One ARM64 server for Contacts alone, with an encrypted disk that outlives it. The server is protected against deletion. Only HTTP/HTTPS ingress is public; administration uses SSM and IMDSv2. PostgreSQL and the API listen on loopback.
 
-Runtime secret: `silicon-contacts/production/runtime` in Secrets Manager. Its app credential, encryption key and database password never belong in source, terminal arguments or deployment command payloads. Root-only service environment file: `/etc/contacts/api.env`.
+The app credential, encryption key and database password come from Secrets Manager. They never belong in source, terminal arguments or deployment command payloads. Root-only service environment file: `/etc/contacts/api.env`.
 
-Release/backup bucket: `silicon-contacts-production-backups-iqixszwqmy22`. Public access is blocked; encryption and versioning are enabled. Release archive is under `releases/<source-revision>.tar.gz`. Hourly custom-format PostgreSQL dumps are retained locally for three days and in S3 for 30 days. The instance role can read releases, write backups and read only the Contacts runtime secret.
+Releases and backups are in private storage with encryption and versioning. Hourly custom-format PostgreSQL dumps are retained locally for three days and in that storage for 30 days. The server can read releases, write backups and read only the Contacts settings.
 
-SSM installation receipt: `9cb2f2ba-2370-477e-949d-59524797bbdf`. Service/restore verification receipt: `de97e64c-4c11-42ed-8faa-54fb99c3cda2`.
+The server's address, its ID and the names of its storage are not in these records, because this repository is public.
 
 ## Verified in production
 
