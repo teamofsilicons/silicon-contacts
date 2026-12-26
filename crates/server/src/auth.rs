@@ -236,45 +236,36 @@ fn check_id(id: &str) -> Result<()> {
     }
 }
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
-    let id = id.trim();
+    let person = found(app, id.trim()).await?;
+    identity(app, &person).await?;
+    Ok(person)
+}
+async fn found(app: &App, id: &str) -> Result<Value> {
     check_id(id)?;
-    let found = if public_id(id) {
+    let account = if public_id(id) {
         app.app().lookup_by_id(id).await?
     } else {
         app.app().lookup(id).await?
     };
-    let person = person(app, found).await?;
-    identity(app, &person).await?;
-    Ok(person)
+    person(app, account).await
 }
-/// Asks Accounts about many people in one request for every 100 of them, and saves all in one go. Each
-/// answer is what [`resolve`] says about that ID, in the same order. An error of its own means that
-/// Accounts did not answer at all.
+/// Asks Accounts about many people, 16 at a time, and saves all in one go. Each answer is what
+/// [`resolve`] says about that ID, in the same order.
+///
+/// The next Accounts package has `lookup_many`, one request for every 100 people. Then it goes in here.
 pub async fn resolve_many(app: &App, ids: &[&str]) -> Result<Vec<Result<Value>>> {
-    let asked: Vec<&str> = ids
-        .iter()
-        .map(|id| id.trim())
-        .filter(|id| check_id(id).is_ok())
-        .collect();
     let slots = Arc::new(tokio::sync::Semaphore::new(16));
-    let mut people = Vec::new();
-    for found in app.app().lookup_many(&asked).await? {
-        let (app, slots) = (app.clone(), slots.clone());
+    let mut people = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (app, slots, id) = (app.clone(), slots.clone(), id.trim().to_owned());
         people.push(tokio::spawn(async move {
             let _slot = slots.acquire_owned().await.map_err(|_| internal())?;
-            person(&app, found?).await
+            found(&app, &id).await
         }));
     }
     let mut answers = Vec::with_capacity(ids.len());
-    let mut people = people.into_iter();
-    for id in ids {
-        answers.push(match check_id(id.trim()) {
-            Ok(()) => match people.next() {
-                Some(person) => person.await.unwrap_or_else(|_| Err(internal())),
-                None => Err(internal()),
-            },
-            Err(e) => Err(e),
-        });
+    for person in people {
+        answers.push(person.await.unwrap_or_else(|_| Err(internal())));
     }
     let found: Vec<Value> = answers
         .iter()

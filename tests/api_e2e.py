@@ -321,10 +321,10 @@ def many_people():
  check(one['contact']==ok('/v1/contacts/'+BOB,me) and one['account']['id']==bob['id'] and (one['muted'],one['blocked'])==(False,False),'a saved person has the whole contact')
  check(two['contact'] is None and two['account']['uuid']==EVE and two['blocked'] and three['contact'] is None and three['account']['display_name']=='Person 0' and not three['blocked'],'people who are not saved have a name, and whether they are blocked')
  check([x['error']['code'] for x in broken]==['account_not_found','invalid_id','account_not_found'] and not any('account' in x for x in broken),'a wrong or unknown ID fails alone')
- check(asked()['lookup']<=2,'one request to Accounts answers all of them')
+ check(asked()['people']<=5,'Accounts is asked about each of them once')
  status,v=people(crowd[:100])
  first=asked('lookup','people');again=people(crowd[:100]);second=asked('lookup','people','user')
- check(status==200 and [x['account']['uuid'] for x in v['items']]==crowd[:100] and first=={'lookup':1,'people':99},'100 people are one question to Accounts about those it does not know '+str(first))
+ check(status==200 and [x['account']['uuid'] for x in v['items']]==crowd[:100] and first['people']==99,'Accounts is asked only about the people that Contacts does not know '+str(first))
  check(again==(200,v) and second=={},'asking again within ten minutes asks Accounts about nobody')
  check(people([BOB]*3)[1]['items'][2]['contact']['name']=='My Bob' and len(people(['c:eve','C:EVE'.lower(),EVE])[1]['items'])==3,'the same person can be listed twice')
  for ids in [[],crowd[:101]]:check(people(ids)[0]==422,'only 1 to 100 people at once '+str(len(ids)))
@@ -343,7 +343,7 @@ def many_people():
  db("UPDATE identities SET updated_at=updated_at-601 WHERE public_id LIKE 'c:crowd%'")
  ok('/test/profile',method='POST',body={'who':'crowd7','changes':{'display_name':'New name'}},base=FIXTURE)
  asked();total=ok('/v1/contacts?limit=200',me);cost=asked('lookup','people');names=[x['account']['display_name'] for x in total['items']]
- check(total['total']>=100 and 'New name' in names and cost['lookup']==1 and cost['people']>=99,'a list of 100 contacts asks Accounts once for all their names '+str(cost))
+ check(total['total']>=100 and 'New name' in names and 99<=cost['people']<=101,'a list of 100 contacts asks Accounts once about each old name '+str(cost))
  costs({'introspect':1},'and not again for the next list','/v1/contacts?limit=200',me)
  ok('/test/directory',method='POST',body={'enabled':False},base=FIXTURE)
 
