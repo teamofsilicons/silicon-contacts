@@ -198,8 +198,7 @@ impl App {
         serde_json::from_slice(&bytes).map_err(|_| internal())
     }
 }
-#[tokio::main]
-async fn main() {
+fn main() {
     let info = tracing::level_filters::LevelFilter::INFO.into();
     tracing_subscriber::fmt()
         .json()
@@ -212,32 +211,42 @@ async fn main() {
     std::panic::set_hook(Box::new(
         |panic| tracing::error!(%panic, "Contacts panicked"),
     ));
-    let command = std::env::args().nth(1);
-    let result = match command.as_deref() {
-        Some("serve") => serve().await,
-        Some("migrate") => migrate().await,
-        _ => Err(anyhow::anyhow!(
-            "Say what to do: `migrate` updates the database once, `serve` answers requests."
-        )),
-    };
-    if let Err(error) = result {
+    if let Err(error) = run() {
         tracing::error!(error = format!("{error:#}"), "Contacts ended");
         std::process::exit(1);
+    }
+}
+fn run() -> anyhow::Result<()> {
+    let command = std::env::args().nth(1);
+    // A pod sees every processor of its server, and would start a thread for each.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(number("CONTACTS_THREADS", 2)?)
+        .enable_all()
+        .build()?;
+    match command.as_deref() {
+        Some("serve") => runtime.block_on(serve()),
+        Some("migrate") => runtime.block_on(migrate()),
+        _ => anyhow::bail!(
+            "Say what to do: `migrate` updates the database once, `serve` answers requests."
+        ),
     }
 }
 fn setting(name: &str) -> anyhow::Result<String> {
     std::env::var(name).with_context(|| format!("{name} is not set"))
 }
+fn number(name: &str, default: u16) -> anyhow::Result<usize> {
+    let Ok(value) = std::env::var(name) else {
+        return Ok(default.into());
+    };
+    let number = value.parse::<u16>().ok().filter(|n| *n > 0);
+    Ok(number
+        .with_context(|| format!("{name} must be a number from 1"))?
+        .into())
+}
 /// Connects when it is first used, so a copy can start before its database answers.
 fn database() -> anyhow::Result<PgPool> {
-    let connections = std::env::var("CONTACTS_DB_CONNECTIONS").unwrap_or_else(|_| "5".into());
-    let connections = connections
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .context("CONTACTS_DB_CONNECTIONS must be a number from 1")?;
     Ok(sqlx::postgres::PgPoolOptions::new()
-        .max_connections(connections)
+        .max_connections(number("CONTACTS_DB_CONNECTIONS", 5)?.try_into()?)
         .connect_lazy(&setting("DATABASE_URL")?)?)
 }
 /// Runs once before an update, while copies of the version before it still work: only add things.
@@ -293,7 +302,7 @@ async fn serve() -> anyhow::Result<()> {
             CorsLayer::new()
                 .allow_origin(AllowOrigin::mirror_request())
                 .allow_credentials(auth::website_only(&pages))
-                .max_age(Duration::from_secs(3600))
+                .max_age(Duration::from_secs(7200))
                 .allow_methods([
                     Method::GET,
                     Method::HEAD,

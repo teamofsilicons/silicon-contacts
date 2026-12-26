@@ -18,6 +18,7 @@ env:
   CONTACTS_APP_ID: The app ID of Contacts in Accounts
   TING_APP_ID: The app ID of Ting in Accounts
   CONTACTS_DB_CONNECTIONS: The most database connections of one copy
+  CONTACTS_THREADS: How many threads answer requests
   CONTACTS_BIND: Where the program listens
   RUST_LOG: How much it writes to the log
 secrets: [DATABASE_URL, CONTACTS_APP_SECRET, CONTACTS_ENCRYPTION_KEY]
@@ -29,12 +30,13 @@ optional:                  # all of these have a default that is right for produ
   - CONTACTS_APP_ID
   - TING_APP_ID
   - CONTACTS_DB_CONNECTIONS
+  - CONTACTS_THREADS
   - CONTACTS_BIND
   - RUST_LOG
 calls: [accounts, ting]
 # It uses about 10 MB. The limit is for a moment with a photo of 48 megapixels: 512Mi was not enough for one.
 size: { cpu: 100m, memory: 128Mi, memory_limit: 768Mi, tmp: 16Mi }
-scale: { min: 2, max: 6, cpu_percent: 70 }
+scale: { min: 1, max: 6, cpu_percent: 70 }
 max_request_mb: 6
 max_request_seconds: 30
 stop_seconds: 30
