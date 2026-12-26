@@ -72,7 +72,9 @@ def main():
     archive = output / f"silicon-contacts-{version}-{target}.tar.gz"
     manifest = f"schema_version: 1\napp_id: silicon-contacts\nversion: {version}\ncommand: silicon-contacts\ntargets:\n  {target}:\n    binary: bin/{executable}\n"
     files = {"apps.yaml": (manifest.encode(), 0o644), f"bin/{executable}": (binary.read_bytes(), 0o755)}
-    for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+    # Only what a user of the CLI needs: the records of past deployments name servers.
+    docs = [ROOT / "docs" / name for name in ("API.md", "TING_SESSIONS.md", f"RELEASE_CLI_{version}.md")]
+    for path in [ROOT / "README.md", *docs]:
         files[path.relative_to(ROOT).as_posix()] = (path.read_bytes(), 0o644)
     with archive.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle:

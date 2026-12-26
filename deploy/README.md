@@ -9,7 +9,7 @@ The files that create the Contacts server and install a release on it. The next 
 ## How it works
 
 1. **`stack.json`** is a CloudFormation template: one ARM server with a fixed IP address, a private S3 bucket for backups, and rules that allow only web traffic in. There is no SSH; administration goes through AWS Systems Manager.
-2. **The [release workflow](../.github/workflows/release.yml)**, started by hand on GitHub, builds the program. **`package.py`** then puts it, `install.py` and the Caddy web server into one archive named after the commit.
+2. **The [release workflow](../.github/workflows/release.yml)**, started by hand on GitHub with `old_server` ticked, builds the program. **`package.py`** then puts it, `install.py` and the Caddy web server into one archive named after the commit.
 3. **`install.py`** runs on the server as root:
    - checks the archive's checksum and commit
    - reads the secret settings from AWS Secrets Manager into a file only root can read
