@@ -9,8 +9,11 @@ use sqlx::{Postgres, Transaction, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 /// A big picture takes much memory while it is opened, so a copy opens one at a time.
 static PHOTO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-/// How long a listed name and picture stand before Accounts is asked again.
-const PROFILE_SECONDS: i64 = 60;
+/// How long a listed name and picture stand before Accounts is asked again. All people who use Contacts
+/// share the 600 accounts a minute that Contacts may ask about.
+const PROFILE_SECONDS: i64 = 600;
+/// The most people one `POST /v1/lookup` asks for.
+const PEOPLE: usize = 100;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/v1/lookup", get(lookup))
@@ -107,7 +110,7 @@ async fn lookup(
     ))
 }
 
-/// Asks Accounts, all at once, about the listed accounts not asked about in the last minute.
+/// Asks Accounts about the listed accounts that it was not asked about in the last ten minutes.
 /// One that cannot be refreshed is left out, and keeps its saved profile.
 async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
     let stale: HashSet<String> = rows
@@ -115,16 +118,16 @@ async fn refreshed(app: &App, rows: &[PgRow]) -> HashMap<String, Value> {
         .filter(|r| r.get::<i64, _>("refreshed_at") < now() - PROFILE_SECONDS)
         .filter_map(|r| Some(r.get::<Value, _>("profile")["uuid"].as_str()?.to_owned()))
         .collect();
-    let slots = Arc::new(tokio::sync::Semaphore::new(16));
-    let mut lookups = tokio::task::JoinSet::new();
-    for uuid in stale {
-        let (app, slots) = (app.clone(), slots.clone());
-        lookups.spawn(async move {
-            let _slot = slots.acquire_owned().await.ok()?;
-            Some((uuid.clone(), auth::resolve(&app, &uuid).await.ok()?))
-        });
+    if stale.is_empty() {
+        return HashMap::new();
     }
-    lookups.join_all().await.into_iter().flatten().collect()
+    let stale: Vec<&str> = stale.iter().map(String::as_str).collect();
+    let found = auth::resolve_many(app, &stale).await.unwrap_or_default();
+    stale
+        .iter()
+        .zip(found)
+        .filter_map(|(uuid, profile)| Some((uuid.to_string(), profile.ok()?)))
+        .collect()
 }
 /// Photos uploaded to Accounts moved to its backend address. A profile keeps the old link until it is
 /// saved again, which the mute and block list and closed accounts never do. Other links stay.

@@ -9,7 +9,7 @@ use axum::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use silicon_accounts_client::{
     ProofVerification,
-    types::{ProofKind, TokenResponse},
+    types::{AccountSummary, ProofKind, TokenResponse},
 };
 use std::collections::HashMap;
 /// How long a browser has to finish a sign-in it started.
@@ -224,17 +224,83 @@ fn invalid_access() -> Error {
         "An active Accounts access token issued for Contacts is required.",
     )
 }
+fn public_id(id: &str) -> bool {
+    id.starts_with("c:") || id.starts_with("si:")
+}
+fn check_id(id: &str) -> Result<()> {
+    let legacy = (3..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    if public_id(id) || legacy || uuid::Uuid::parse_str(id).is_ok() {
+        Ok(())
+    } else {
+        Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."))
+    }
+}
 pub async fn resolve(app: &App, id: &str) -> Result<Value> {
     let id = id.trim();
-    let mut p = if id.starts_with("c:") || id.starts_with("si:") {
+    check_id(id)?;
+    let found = if public_id(id) {
         app.app().lookup_by_id(id).await?
     } else {
-        let legacy = (3..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
-        if uuid::Uuid::parse_str(id).is_err() && !legacy {
-            return Err(Error::new(422, "invalid_id", "Enter a c:id or si:id."));
-        }
         app.app().lookup(id).await?
     };
+    let person = person(app, found).await?;
+    identity(app, &person).await?;
+    Ok(person)
+}
+/// Asks Accounts about many people in one request for every 100 of them, and saves all in one go. Each
+/// answer is what [`resolve`] says about that ID, in the same order. An error of its own means that
+/// Accounts did not answer at all.
+pub async fn resolve_many(app: &App, ids: &[&str]) -> Result<Vec<Result<Value>>> {
+    let asked: Vec<&str> = ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| check_id(id).is_ok())
+        .collect();
+    let slots = Arc::new(tokio::sync::Semaphore::new(16));
+    let mut people = Vec::new();
+    for found in app.app().lookup_many(&asked).await? {
+        let (app, slots) = (app.clone(), slots.clone());
+        people.push(tokio::spawn(async move {
+            let _slot = slots.acquire_owned().await.map_err(|_| internal())?;
+            person(&app, found?).await
+        }));
+    }
+    let mut answers = Vec::with_capacity(ids.len());
+    let mut people = people.into_iter();
+    for id in ids {
+        answers.push(match check_id(id.trim()) {
+            Ok(()) => match people.next() {
+                Some(person) => person.await.unwrap_or_else(|_| Err(internal())),
+                None => Err(internal()),
+            },
+            Err(e) => Err(e),
+        });
+    }
+    let found: Vec<Value> = answers
+        .iter()
+        .flatten()
+        .map(|p| json!({"uuid":p["uuid"],"id":p["id"],"profile":public_profile(p)}))
+        .collect();
+    if found.is_empty() {
+        return Ok(answers);
+    }
+    // In a fixed order, or two of these at the same moment could wait for each other.
+    sqlx::query(
+        "WITH found AS (SELECT DISTINCT ON (uuid) * \
+         FROM jsonb_to_recordset($1) p(uuid text,id text,profile jsonb) ORDER BY uuid),\
+         saved AS (INSERT INTO identities(uuid,public_id,profile,updated_at) \
+         SELECT uuid,id,profile,$2 FROM found ORDER BY uuid \
+         ON CONFLICT(uuid) DO UPDATE SET public_id=excluded.public_id,profile=excluded.profile,updated_at=$2) \
+         INSERT INTO settings(owner) SELECT uuid FROM found ORDER BY uuid ON CONFLICT DO NOTHING",
+    )
+    .bind(Value::Array(found))
+    .bind(now())
+    .execute(&app.db)
+    .await?;
+    Ok(answers)
+}
+/// What Contacts may show of an account that Accounts found.
+async fn person(app: &App, mut p: AccountSummary) -> Result<Value> {
     if p.status == "deleted" || p.id.is_empty() {
         return Err(Error::new(
             404,
@@ -260,9 +326,7 @@ pub async fn resolve(app: &App, id: &str) -> Result<Value> {
             Err(error) => return Err(error.into()),
         }
     }
-    let v = serde_json::to_value(p).map_err(|_| internal())?;
-    identity(app, &v).await?;
-    Ok(v)
+    serde_json::to_value(p).map_err(|_| internal())
 }
 // No database connection may be held while Accounts answers: a few people signing in while it is slow
 // would take all of them. So two copies can ask for the same thing at the same moment. They send the
