@@ -246,6 +246,38 @@ def again():
     check(len(handoffs('message:')) == 216, 'none of them was sent again')
 
 
+def crash():
+    alice, bob = sign_in(ONE, 'alice'), sign_in(ONE, 'bob')
+    before = ok(ONE + '/v1/messages', bob)['total']
+    cut = []
+
+    def message(i):
+        # What every client does: send it again with the same key until there is an answer.
+        for _ in range(100):
+            try:
+                return send(ONE, alice, 'si:bob', f'around a crash {i}', f'crash-{i}')['id']
+            except (OSError, http.client.HTTPException):
+                cut.append(i)
+                time.sleep(0.3)
+        raise SystemExit(f'FAIL message {i} was never accepted')
+
+    with concurrent.futures.ThreadPoolExecutor(15) as pool:
+        first = [pool.submit(message, i) for i in range(30)]
+        for one in first:
+            one.result()
+        rest = [pool.submit(message, i) for i in range(30, 3000)]
+        print('Requests are running', flush=True)
+        while not cut and not all(one.done() for one in rest):
+            time.sleep(0.05)
+        for one in rest[600:]:
+            one.cancel()
+        ids = [one.result() for one in first + rest if not one.cancelled()]
+    check(cut, f'the crash cut off requests, and {len(set(cut))} messages were sent again')
+    check(len(set(ids)) == len(ids) and ok(ONE + '/v1/messages', bob)['total'] == before + len(ids), f'all {len(ids)} messages are saved, each of them once')
+    check(ok(ONE + '/v1/contacts', alice)['items'][0]['name'] == 'Bobby', 'the sign-in and the contacts are still there')
+    eventually(lambda: {'message:' + i for i in ids} <= {h['what'] for h in handoffs('message:')}, 'every notification reached Ting, also those the crash cut off', 180)
+
+
 if __name__ == '__main__':
-    {'together': together, 'stop': stop, 'logs': logs, 'again': again}[sys.argv[1]]()
+    {'together': together, 'stop': stop, 'logs': logs, 'again': again, 'crash': crash}[sys.argv[1]]()
     print(f'   ({time.monotonic() - START:.0f} s)', flush=True)

@@ -1,9 +1,10 @@
 #!/bin/bash
 # Asks the finished image every call of the API over HTTP: two copies take turns, so each request goes to the
-# other copy than the one before. The checks are in tests/api_e2e.py. It needs Docker, Python and our CLI:
+# other copy than the one before. The checks are in tests/api_e2e.py. It needs Docker and Python:
 #
-#   cargo build --locked -p silicon-contacts-cli && bash deploy/pods/api-test.sh IMAGE
+#   bash deploy/pods/api-test.sh IMAGE
 #
+# If our CLI is built (cargo build -p silicon-contacts-cli), it is tested too.
 # Everything it starts has a name that begins with contacts-api and is removed at the end. It uses free ports.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,7 +29,7 @@ docker create --name $n-accounts --network $n --network-alias accounts.localhost
 docker cp -q tests/services.py $n-accounts:/services.py
 docker start $n-accounts > /dev/null
 docker run -d --name $n-db --network $n -e POSTGRES_USER=contacts -e POSTGRES_HOST_AUTH_METHOD=trust \
-  postgres:17-alpine > /dev/null
+  postgres:18-alpine > /dev/null
 for _ in $(seq 60); do docker exec $n-db pg_isready -q -h 127.0.0.1 -U contacts && break; sleep 1; done
 
 settings=(
@@ -55,4 +56,4 @@ chmod +x "$scratch/psql"
 CONTACTS_PSQL="$scratch/psql" CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1/contacts \
   CONTACTS_TEST_BASE_URL="$(address $n-1 8080),$(address $n-2 8080)" \
   CONTACTS_TEST_FIXTURE_URL="$(address $n-accounts 8797)" CONTACTS_TEST_ACCOUNTS_URL=http://accounts.localhost:8797 \
-  CONTACTS_TEST_SITE_URL= python3 tests/api_e2e.py | grep -E '^PASS|"passed"'
+  CONTACTS_TEST_SITE_URL= python3 tests/api_e2e.py | grep -E '^(PASS|FAIL|Left out)|"passed"'

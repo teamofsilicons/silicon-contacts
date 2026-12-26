@@ -81,6 +81,27 @@ def website_signed_in():
  check(status==404 and headers['cache-control']=='no-store','a missing built file is a 404, never a cached page')
  for method,path in [('GET','/v1/me'),('POST','/v1/messages'),('GET','/auth/start'),('GET','/api/other')]:check(page(path,'sc_signed_in=1',method=method)[0]==404,'the site answers no backend call '+method+' '+path)
 
+def command_line(a):
+ with tempfile.TemporaryDirectory() as home:
+  base=[CLI,'--home',home,'--contacts-backend-url',BASE,'--json']
+  r=subprocess.run(base+['login','--slt-stdin'],input='slt_test_eve',text=True,capture_output=True);check(r.returncode==0,'CLI signs in with stdin SLT')
+  cli_addresses(home)
+  r=subprocess.run(base+['login','status'],text=True,capture_output=True);check(r.returncode==0 and json.loads(r.stdout)['authenticated'],'CLI login status verifies the session without credentials')
+  r=subprocess.run(base+['photos','upload','tests/avatar.png'],text=True,capture_output=True);check(r.returncode==0,'CLI uploads a real image')
+  photo=json.loads(r.stdout)['id']
+  check(call('/v1/photos/'+photo,a)[0]==404,'another account cannot read a custom picture')
+  r=subprocess.run(base+['photos','get',photo,'--output',home+'/photo.png'],text=True,capture_output=True);check(r.returncode==0 and open(home+'/photo.png','rb').read(8)==b'\x89PNG\r\n\x1a\n','CLI downloads owned image as normalized PNG')
+  r=subprocess.run(base+['messages','list'],text=True,capture_output=True);check(r.returncode==0,'CLI lists message history without read mutation')
+  r=subprocess.run(base+['messages','read','--all'],text=True,capture_output=True);check(r.returncode==0,'CLI exposes explicit mark all as read')
+  ok('/test/receiver',method='POST',body={'session_id':'recv_eve','owner':EVE},base=FIXTURE)
+  r=subprocess.run(base+['messages','send','si:bobby','--text','CLI session confirmation','--session-id','recv_eve'],text=True,capture_output=True)
+  check(r.returncode==0 and json.loads(r.stdout)['confirmation_session_id']=='recv_eve','CLI sends with its initiating Ting session')
+  check(oct(os.stat(home+'/.contacts/session.json').st_mode&0o777)=='0o600','CLI session file is private')
+  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby','nickname':'B'}),text=True,capture_output=True);check(r.returncode==1 and 'nickname' in r.stdout,'CLI reports why the server rejected input')
+  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby'}),text=True,capture_output=True);check(r.returncode==0,'CLI saves a contact from stdin')
+  r=subprocess.run(base+['messages','delete','../contacts/'+BOB],text=True,capture_output=True)
+  check(r.returncode==1 and subprocess.run(base+['contacts','get',BOB],capture_output=True).returncode==0,'a crafted message ID cannot reach another endpoint')
+
 def main():
  ok('/test/reset',method='POST',body={},base=FIXTURE)
  db('TRUNCATE operations,outbox,schedule_runs,subscriptions,oauth_flows,sessions,photos,messages,relationships,contacts,settings,identities RESTART IDENTITY CASCADE')
@@ -258,25 +279,8 @@ def main():
  check(ok('/v1/settings',a)['timezone']=='UTC','removing Accounts timezone consent returns to UTC')
  check(ok('/v1/messages?limit=1&offset=1',a)['limit']==1,'message pagination returns requested page')
  check(call('/v1/messages?offset=-1',a)[0]==422,'negative pagination rejected')
- with tempfile.TemporaryDirectory() as home:
-  base=[CLI,'--home',home,'--contacts-backend-url',BASE,'--json']
-  r=subprocess.run(base+['login','--slt-stdin'],input='slt_test_eve',text=True,capture_output=True);check(r.returncode==0,'CLI signs in with stdin SLT')
-  cli_addresses(home)
-  r=subprocess.run(base+['login','status'],text=True,capture_output=True);check(r.returncode==0 and json.loads(r.stdout)['authenticated'],'CLI login status verifies the session without credentials')
-  r=subprocess.run(base+['photos','upload','tests/avatar.png'],text=True,capture_output=True);check(r.returncode==0,'CLI uploads a real image')
-  photo=json.loads(r.stdout)['id']
-  check(call('/v1/photos/'+photo,a)[0]==404,'another account cannot read a custom picture')
-  r=subprocess.run(base+['photos','get',photo,'--output',home+'/photo.png'],text=True,capture_output=True);check(r.returncode==0 and open(home+'/photo.png','rb').read(8)==b'\x89PNG\r\n\x1a\n','CLI downloads owned image as normalized PNG')
-  r=subprocess.run(base+['messages','list'],text=True,capture_output=True);check(r.returncode==0,'CLI lists message history without read mutation')
-  r=subprocess.run(base+['messages','read','--all'],text=True,capture_output=True);check(r.returncode==0,'CLI exposes explicit mark all as read')
-  ok('/test/receiver',method='POST',body={'session_id':'recv_eve','owner':EVE},base=FIXTURE)
-  r=subprocess.run(base+['messages','send','si:bobby','--text','CLI session confirmation','--session-id','recv_eve'],text=True,capture_output=True)
-  check(r.returncode==0 and json.loads(r.stdout)['confirmation_session_id']=='recv_eve','CLI sends with its initiating Ting session')
-  check(oct(os.stat(home+'/.contacts/session.json').st_mode&0o777)=='0o600','CLI session file is private')
-  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby','nickname':'B'}),text=True,capture_output=True);check(r.returncode==1 and 'nickname' in r.stdout,'CLI reports why the server rejected input')
-  r=subprocess.run(base+['contacts','save','-'],input=json.dumps({'id':'si:bobby','name':'Bobby'}),text=True,capture_output=True);check(r.returncode==0,'CLI saves a contact from stdin')
-  r=subprocess.run(base+['messages','delete','../contacts/'+BOB],text=True,capture_output=True)
-  check(r.returncode==1 and subprocess.run(base+['contacts','get',BOB],capture_output=True).returncode==0,'a crafted message ID cannot reach another endpoint')
+ if os.path.exists(CLI):command_line(a)
+ else:print('Left out: the CLI, which is not built')
  ok('/v1/auth/logout',e,'POST',{})
  check(call('/v1/me',e)[0]==401,'revoked Contacts session cannot read data')
  check(call('/v1/auth/slt',method='POST',body={'slt':'slt_test_eve'})[0]==401,'replaying old SLT cannot revive a signed-out session')
@@ -325,7 +329,7 @@ def many_people():
  check(people([BOB]*3)[1]['items'][2]['contact']['name']=='My Bob' and len(people(['c:eve','C:EVE'.lower(),EVE])[1]['items'])==3,'the same person can be listed twice')
  for ids in [[],crowd[:101]]:check(people(ids)[0]==422,'only 1 to 100 people at once '+str(len(ids)))
  for body in [{},{'ids':BOB},{'ids':[BOB],'more':1},{'ids':[7]}]:check(call('/v1/lookup',me,'POST',body)[0]==422,'a wrong list is refused '+str(body))
- other=people([BOB,EVE],app_access('eve'))[1]['items']
+ other=people([BOB,EVE],app_access('crowd3'))[1]['items'] # Somebody who has saved and blocked nobody.
  check(other[0]['contact'] is None and not other[1]['blocked'] and 'only mine' not in json.dumps(other),'nobody else sees what I saved')
  check(people([BOB],None)[0]==401,'nobody asks without a sign-in')
  for scopes,expected in [(['contacts.read'],200),(['contacts.write'],403),(['messages.read'],403)]:
@@ -345,8 +349,12 @@ def many_people():
 
 def every_call():
  """Every call once over HTTP: as it should be, without a sign-in, with somebody else's, and with wrong input."""
- me,other=app_access('outsider'),app_access('eve')
- tested=set()
+ me,other=app_access('outsider'),app_access('crowd3')
+ tested=set();wrong=[]
+ def check(condition,label):
+  # All failures of this part are reported together.
+  if condition:checks.append(label);print('PASS',label,flush=True)
+  else:wrong.append(label);print('FAIL',label,flush=True)
  def template(path):
   path=path.split('?')[0]
   return re.sub(r'^(/v1/(contacts|relationships|messages|photos)/)(?!read$)[^/]+$',r'\1{id}',path)
@@ -354,9 +362,9 @@ def every_call():
   tested.add((method,template(path)))
   return call(path,token,method,body,str(uuid.uuid4()),kind=kind)
  def normal(method,path,body=None,**kw):
-  status,v=ask(method,path,body,**kw);check(status==200,'works: '+method+' '+path.split('?')[0]);return v
+  status,v=ask(method,path,body,**kw);check(status==200,'works: '+method+' '+path.split('?')[0]+('' if status==200 else f' {status} {v}'));return v
  def refused(expected,why,method,path,body=None,**kw):
-  status,v=ask(method,path,body,**kw);check(status==expected and v['error']['code'] if expected!=422 else status==422,why+': '+method+' '+path.split('?')[0]+' '+str(body)[:60])
+  status,v=ask(method,path,body,**kw);check(status==expected and (status==422 or v['error']['code']),why+': '+method+' '+path.split('?')[0]+' '+str(body)[:60]+('' if status==expected else f' {status} instead of {expected}'))
  secret='only mine '+uuid.uuid4().hex;PEER=ok('/v1/lookup?q=c:crowd2',me)['uuid']
  normal('GET','/v1/me')
  normal('GET','/v1/lookup?q='+BOB);normal('POST','/v1/lookup',{'ids':[BOB]})
@@ -427,6 +435,7 @@ def every_call():
  source=''.join(open(f).read().split('#[cfg(test)]')[0] for f in glob.glob('crates/server/src/*.rs'))
  routes=set(re.findall(r'\.route\(\s*"([^"]+)"',source))
  check(len(routes)>=20 and routes=={path for _,path in tested},'every address of the backend was asked '+str(routes^{path for _,path in tested}))
+ assert not wrong,wrong
 
 def browser_session(session):
     """The website's browser code uses the session cookie from its own address, and no other site can."""

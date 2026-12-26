@@ -30,7 +30,7 @@ docker create --name $n-accounts --network $n --network-alias accounts.localhost
 docker cp -q tests/services.py $n-accounts:/services.py
 docker start $n-accounts > /dev/null
 docker run -d --name $n-db --network $n -e POSTGRES_USER=contacts -e POSTGRES_HOST_AUTH_METHOD=trust \
-  postgres:17-alpine > /dev/null
+  postgres:18-alpine > /dev/null
 for _ in $(seq 60); do docker exec $n-db pg_isready -q -h 127.0.0.1 -U contacts && break; sleep 1; done
 
 # The server as a pod runs it: read-only disk, no administrator, no special rights, and the memory of pod.yaml.
@@ -80,4 +80,17 @@ docker rm -f $n-1 $n-2 > /dev/null
 copy 1
 copy 2
 check again
+
+echo "== The only copy crashes in the middle of work, and starts again with nothing kept"
+docker rm -f $n-2 $n-stop > /dev/null
+docker run -d --name $n-stop --network $n python:3.13-alpine python -u -c "$(cat deploy/pods/two_copies.py)" crash > /dev/null
+until docker logs $n-stop 2>&1 | grep -q 'Requests are running'; do
+  [ "$(docker inspect -f '{{.State.Running}}' $n-stop)" = true ] || { docker logs $n-stop; false; }
+  sleep 0.1
+done
+docker rm -f $n-1 > /dev/null # Ends it at once, without the notice of a normal stop.
+copy 1
+tests=$(docker wait $n-stop)
+docker logs $n-stop
+[ "$tests" = 0 ]
 echo "All checks passed. Image: $(docker image inspect -f '{{.Size}}' "$image" | awk '{printf "%.1f MB", $1 / 1000000}'), $(docker image inspect -f '{{.Os}} {{.Architecture}}' "$image")"

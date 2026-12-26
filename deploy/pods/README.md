@@ -11,6 +11,7 @@ A pod is one running copy of the backend in its own small box. Kubernetes starts
 | [Dockerfile](../../Dockerfile) | Builds the image: the program, and nothing else |
 | [pod.yaml](../pod.yaml) | What the program needs, for the infrastructure project |
 | [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one |
+| [test.sh](test.sh) | Runs all tests of a finished image, which are the next two |
 | [api-test.sh](api-test.sh) | Asks the finished image every call of the API, with two copies taking turns |
 | [pod.yml](../../.github/workflows/pod.yml) | Runs both tests and the Rust tests on GitHub for the branch `next/pods` |
 
@@ -42,20 +43,20 @@ The program has two commands:
 bash deploy/pods/two-copies.sh
 ```
 
-It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts and Ting, and two copies with a read-only disk. It takes about three minutes after the build, opens no port, and removes everything it started. It checks:
+It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts and Ting, and two copies with a read-only disk. It takes about four minutes after the build, opens no port, and removes everything it started. It checks:
 
 1. What one copy saves, the other has at once. The same for a sign-in, also one that starts on one copy and ends on the other.
 2. The biggest photos fit into the memory, and notifications and reminders are sent once.
 3. A copy is stopped in the middle of requests, and none of them fails.
 4. Both copies start again with nothing kept, and everything is still there.
+5. The only copy is killed in the middle of hundreds of messages and starts again. Every message is saved once, and every notification arrives.
 
 Left out, because Contacts has none: live connections, and files outside the database.
 
-The complete test of the API runs against the same image. Each request goes to the other copy than the one before it:
+The complete test of the API runs against the same image. Each request goes to the other copy than the one before it. Both tests together, in about five minutes:
 
 ```sh
-cargo build --locked -p silicon-contacts-cli
-bash deploy/pods/api-test.sh contacts-pods
+bash deploy/pods/test.sh contacts-pods
 ```
 
 It asks every call as it should be, without a sign-in, with somebody else's, and with wrong input. A new address in the code without a test there is a failure. It also counts how often Contacts asks Accounts.
@@ -79,5 +80,5 @@ All are in [.env.example](../../.env.example). `DATABASE_URL`, `CONTACTS_APP_SEC
 - `serve` does not check whether `migrate` has run.
 - Two notifications for the same person can reach Ting in another order when two copies send them. The inbox in Contacts always has the right order.
 - A big photo needs much memory for a moment, so a copy opens one at a time. The program normally uses about 10 MB, but a photo of 48 megapixels needs more than 512 MB. With a lower limit than 768 MB, one such photo ends the whole copy.
-- RDS certificates come from Amazon's own authority, which is not in the image. `sslmode=require` in `DATABASE_URL` encrypts without checking the certificate; checking it needs Amazon's file and `sslrootcert`.
+- RDS certificates come from Amazon's own authority, which is not in the image. The infrastructure puts them into every pod, so `DATABASE_URL` ends with `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`.
 - Today's database is on the server's own disk, not on RDS. Going live also means moving it, with the encryption key.
