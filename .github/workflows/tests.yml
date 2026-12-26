@@ -1,6 +1,8 @@
 name: Tests
 on:
   pull_request:
+    # A draft gets no run. It gets a full one as soon as it is marked as ready.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 permissions:
@@ -12,6 +14,7 @@ concurrency:
 jobs:
   lint:
     name: Formatting and Clippy
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -25,6 +28,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
   rust:
     name: Rust tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -48,6 +52,7 @@ jobs:
           CONTACTS_TEST_DATABASE_URL: postgres://contacts@127.0.0.1:5468/contacts_scheduler_test
   website:
     name: Website build
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -67,6 +72,7 @@ jobs:
       - run: pnpm build
   e2e:
     name: End-to-end tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -99,7 +105,7 @@ jobs:
           pnpm build
       - name: Build the API and the CLI
         run: cargo build --locked --workspace
-      - name: Start the stand-ins and the API
+      - name: Start the stand-ins, the API and the website
         run: |
           # Stops at once if the program has ended, and after 30 seconds if it never answers.
           wait_for() {
@@ -113,16 +119,18 @@ jobs:
           python3 tests/services.py > "$RUNNER_TEMP/services.log" 2>&1 &
           wait_for $! http://127.0.0.1:8797/test/state
           scripts/dev-test.sh > "$RUNNER_TEMP/api.log" 2>&1 &
-          wait_for $! http://127.0.0.1:8798/health
+          wait_for $! http://127.0.0.1:8798/readyz
+          (cd web && exec pnpm preview) > "$RUNNER_TEMP/web.log" 2>&1 &
+          wait_for $! http://127.0.0.1:8799/
       - name: Run the end-to-end tests
         run: python3 tests/api_e2e.py
-      - name: Show the logs of the stand-ins and the API
+      - name: Show the logs of the stand-ins, the API and the website
         if: failure()
-        run: tail -n 200 "$RUNNER_TEMP"/services.log "$RUNNER_TEMP"/api.log
+        run: tail -n 200 "$RUNNER_TEMP"/services.log "$RUNNER_TEMP"/api.log "$RUNNER_TEMP"/web.log
   # The one check to require on main. It also runs, and fails, when another job failed or was cancelled.
   tests:
     name: Tests
-    if: always()
+    if: ${{ always() && !github.event.pull_request.draft }}
     needs: [lint, rust, website, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
