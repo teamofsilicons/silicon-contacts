@@ -2,6 +2,8 @@
 
 ## Reproducible local suite
 
+GitHub runs this whole suite on every pull request and on every push to `main`: see [tests.yml](../.github/workflows/tests.yml). The check named `Tests` is green only when every part passed. It does not cover the browser and live checks further down.
+
 The tests use a real HTTP server, real PostgreSQL, compiled CLI and normal Accounts protocols. `tests/services.py` supplies synthetic Accounts/Ting servers; it does not add a bypass to Contacts. Do not point it at production.
 
 ```sh
