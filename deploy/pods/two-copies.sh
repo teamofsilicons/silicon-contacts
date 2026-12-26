@@ -62,7 +62,7 @@ echo "Database connections per copy: $(sql "SELECT count(*) FROM pg_stat_activit
 echo "Memory after this work: $(docker stats --no-stream --format '{{.MemUsage}}' $n-1 $n-2 | xargs)"
 
 docker run -d --name $n-stop --network $n python:3.13-alpine python -u -c "$(cat deploy/pods/two_copies.py)" stop > /dev/null
-until docker logs $n-stop 2>&1 | grep -q 'Requests are running'; do
+until docker logs $n-stop 2>&1 | grep 'Requests are running' >/dev/null; do
   [ "$(docker inspect -f '{{.State.Running}}' $n-stop)" = true ] || { docker logs $n-stop; false; }
   sleep 0.2
 done
@@ -84,7 +84,7 @@ check again
 echo "== The only copy crashes in the middle of work, and starts again with nothing kept"
 docker rm -f $n-2 $n-stop > /dev/null
 docker run -d --name $n-stop --network $n python:3.13-alpine python -u -c "$(cat deploy/pods/two_copies.py)" crash > /dev/null
-until docker logs $n-stop 2>&1 | grep -q 'Requests are running'; do
+until docker logs $n-stop 2>&1 | grep 'Requests are running' >/dev/null; do
   [ "$(docker inspect -f '{{.State.Running}}' $n-stop)" = true ] || { docker logs $n-stop; false; }
   sleep 0.1
 done
