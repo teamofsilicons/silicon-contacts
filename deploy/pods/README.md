@@ -11,7 +11,8 @@ A pod is one running copy of the backend in its own small box. Kubernetes starts
 | [Dockerfile](../../Dockerfile) | Builds the image: the program, and nothing else |
 | [pod.yaml](../pod.yaml) | What the program needs, for the infrastructure project |
 | [two-copies.sh](two-copies.sh), [two_copies.py](two_copies.py) | The test that several copies work as one |
-| [test.sh](test.sh) | Runs all tests of a finished image, which are the next two |
+| [test.sh](test.sh) | Runs all tests of a finished image, which are the next three |
+| [old-data.sh](old-data.sh), [old-data.sql](old-data.sql) | Copies a filled 0.2.0 database from Postgres 16 to 18, runs `migrate`, compares every row, and works with it |
 | [api-test.sh](api-test.sh) | Asks the finished image every call of the API, with two copies taking turns |
 | [pod.yml](../../.github/workflows/pod.yml) | Runs both tests and the Rust tests on GitHub for the branch `next/pods` |
 
@@ -53,7 +54,7 @@ It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts a
 
 Left out, because Contacts has none: live connections, and files outside the database.
 
-The complete test of the API runs against the same image. Each request goes to the other copy than the one before it. Both tests together, in about five minutes:
+The complete test of the API runs against the same image. Each request goes to the other copy than the one before it. All tests together, in about six minutes:
 
 ```sh
 bash deploy/pods/test.sh contacts-pods

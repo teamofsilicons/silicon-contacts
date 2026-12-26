@@ -10,7 +10,7 @@ image="${1:?Name the image}"
 logs="$(mktemp -d)"
 trap 'rm -r "$logs"' EXIT
 failed=""
-for test in api-test two-copies; do
+for test in old-data api-test two-copies; do
   echo "=== $test"
   bash "deploy/pods/$test.sh" "$image" < /dev/null 2>&1 | tee "$logs/$test" || failed="$failed $test"
 done

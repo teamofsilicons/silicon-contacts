@@ -278,6 +278,26 @@ def crash():
     eventually(lambda: {'message:' + i for i in ids} <= {h['what'] for h in handoffs('message:')}, 'every notification reached Ting, also those the crash cut off', 180)
 
 
+def old():
+    """On a database of version 0.2.0, filled by old-data.sql."""
+    eventually(lambda: up(ONE), 'a copy starts on the old data', 60)
+    alice, bob = sign_in(ONE, 'alice'), sign_in(ONE, 'bob')
+    contacts = {c['name']: c for c in ok(ONE + '/v1/contacts', alice)['items']}
+    check(set(contacts) == {'Böbby 🎉 "the \\ best"', '通讯录'}, 'both old contacts are there, emoji and quotes too')
+    friend = contacts['Böbby 🎉 "the \\ best"']
+    check((friend['note'], friend['trust'], friend['birthday_month'], friend['birthday_day'], friend['birthday_year']) == ("Two\nlines\tand a tab, 'quoted'", 255, 2, 29, None), 'with every detail')
+    check(contacts['通讯录']['note'] == 'long 🌱 ' * 5000, 'also a very long note, of a person with an ID from before UUIDs')
+    check(request(ONE + '/v1/photos/old-photo', alice)[2] == bytes.fromhex('89504e470d0a1a0a00ff00'), 'an old photo opens')
+    rule = ok(ONE + '/v1/relationships', alice)['items'][0]
+    check(rule['muted'] and rule['blocked'] and ok(ONE + '/v1/settings', alice)['mute_unknown'], 'mute, block and settings still count')
+    inbox = ok(ONE + '/v1/messages', bob)
+    check((inbox['total'], inbox['unread'], [m['id'] for m in inbox['items'][:3]]) == (29, 11, ['old-30', 'old-29', 'old-28']), 'old messages are in order, deleted ones stay deleted, read ones stay read')
+    new = send(ONE, alice, 'si:bob', 'New', 'new')['id']
+    check(ok(ONE + '/v1/messages', bob)['items'][0]['id'] == new, 'a new message comes after the old ones, so the counters moved too')
+    eventually(lambda: {'message:old-30', 'message:' + new} <= {h['what'] for h in handoffs('message:')}, 'a notification that was waiting is sent now', 60)
+    check([h['what'] for h in handoffs('message:old')] == ['message:old-30'], 'and those sent before are not sent again')
+
+
 if __name__ == '__main__':
-    {'together': together, 'stop': stop, 'logs': logs, 'again': again, 'crash': crash}[sys.argv[1]]()
+    {'old': old, 'together': together, 'stop': stop, 'logs': logs, 'again': again, 'crash': crash}[sys.argv[1]]()
     print(f'   ({time.monotonic() - START:.0f} s)', flush=True)
