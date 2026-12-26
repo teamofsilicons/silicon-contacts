@@ -11,7 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
-silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "b9da1f0935c00afb757b569c8993c42276147c64" }
+silicon-accounts-client = "0.9.1"
 axum = { version = "0.8", features = ["multipart"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "json", "migrate", "macros", "tls-rustls-ring-native-roots"] }
 tower-http = { version = "0.7", features = ["cors", "fs"] }
