@@ -4,6 +4,7 @@ name: Tests
 # holds no secret.
 on:
   pull_request:
+    branches: [staging]
     # A draft gets no run. It gets a full one as soon as it is marked as ready.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
