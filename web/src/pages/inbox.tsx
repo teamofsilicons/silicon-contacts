@@ -34,7 +34,7 @@ export function Inbox() {
                 onClick={async () => {
                   if (
                     await act(() =>
-                      request("/v1/messages/read", "POST", { all: true }),
+                      request("/messages/read", "POST", { all: true }),
                     )
                   )
                     notify("All messages marked as read");

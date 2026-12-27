@@ -7,7 +7,7 @@ info:
     name: Team of Silicons
     email: hello@teamofsilicons.com
 servers:
-  - url: https://backend.contacts.teamofsilicons.com/v1
+  - url: https://backend.contacts.teamofsilicons.com
 externalDocs:
   description: Interface sign-in, examples, notification delivery and retries
   url: https://contacts.teamofsilicons.com/docs/api.md
@@ -173,7 +173,7 @@ paths:
                 required: [id, url]
                 properties:
                   id: { type: string, format: uuid }
-                  url: { type: string, example: /v1/photos/6b56af18-4528-4f89-b460-3600bfcc671f }
+                  url: { type: string, example: /photos/6b56af18-4528-4f89-b460-3600bfcc671f }
         default: { $ref: '#/components/responses/Error' }
   /photos/{id}:
     get:

@@ -68,7 +68,7 @@ All people who use Contacts share its limit of 600 lookups a minute at Accounts,
 
 - **Each request: one question,** whether the sign-in or proof still counts. So a sign-out works at once. The person's own name and time zone are read once a minute.
 - **Lists:** names and pictures are read again after ten minutes. Today that is one question for each person. The next Accounts package has one for 100 people.
-- **Saving a contact, sending a message, and `GET /v1/lookup`** always ask about that one person.
+- **Saving a contact, sending a message, and `GET /lookup`** always ask about that one person.
 
 ## Settings
 

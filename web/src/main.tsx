@@ -15,7 +15,7 @@ let leaving = false;
 async function signedOut() {
   if (leaving) return;
   leaving = true;
-  const { status } = await fetch(`${at.backend}/v1/me`, { credentials: "include" });
+  const { status } = await fetch(`${at.backend}/me`, { credentials: "include" });
   if (status !== 401) leaving = false;
   else location.assign("/api/signed-out");
 }

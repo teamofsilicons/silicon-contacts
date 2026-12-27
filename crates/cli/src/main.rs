@@ -313,7 +313,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
         Command::Whoami => client.me().await?,
         Command::Logout => {
             let result = client
-                .request("POST", "/v1/auth/logout", Some(json!({})), None)
+                .request("POST", "/auth/logout", Some(json!({})), None)
                 .await;
             // A session the server no longer accepts is already signed out: forget it too.
             if matches!(&result, Err(e) if e.status != 401) {
@@ -409,11 +409,11 @@ async fn run(args: Args) -> anyhow::Result<Value> {
         Command::Unblock { id } => client.relationship(&id, None, Some(false)).await?,
         Command::Relationships => {
             client
-                .request("GET", "/v1/relationships", None, None)
+                .request("GET", "/relationships", None, None)
                 .await?
         }
         Command::Settings(s) => match s {
-            Settings::Get => client.request("GET", "/v1/settings", None, None).await?,
+            Settings::Get => client.request("GET", "/settings", None, None).await?,
             Settings::Set {
                 mute_unknown,
                 block_unknown,
@@ -421,7 +421,7 @@ async fn run(args: Args) -> anyhow::Result<Value> {
                 client
                     .request(
                         "PATCH",
-                        "/v1/settings",
+                        "/settings",
                         Some(json!({"mute_unknown":mute_unknown,"block_unknown":block_unknown})),
                         None,
                     )

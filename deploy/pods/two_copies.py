@@ -63,11 +63,11 @@ def fixture(path, **body):
 
 
 def sign_in(copy, who):
-    return ok(copy + '/v1/auth/slt', method='POST', body={'slt': 'slt_test_' + who})['session_token']
+    return ok(copy + '/auth/slt', method='POST', body={'slt': 'slt_test_' + who})['session_token']
 
 
 def send(copy, token, to, text, key):
-    return ok(copy + '/v1/messages', token, 'POST', {'to': to, 'body': text}, {'Idempotency-Key': key})
+    return ok(copy + '/messages', token, 'POST', {'to': to, 'body': text}, {'Idempotency-Key': key})
 
 
 def eventually(ready, label, seconds):
@@ -111,23 +111,23 @@ def together():
     check([a[0] for a in answers] == [303, 303] and len(cookies) == 1, 'a browser sign-in moves between copies, and opening it twice is one sign-in')
     session = {'Cookie': cookies.pop().split(';')[0]}
     for copy in (ONE, TWO):
-        check(ok(copy + '/v1/me', headers=session)['account']['uuid'] == BROWSER, 'signed in on ' + copy)
+        check(ok(copy + '/me', headers=session)['account']['uuid'] == BROWSER, 'signed in on ' + copy)
 
     alice, bob = sign_in(ONE, 'alice'), sign_in(TWO, 'bob')
-    ok(ONE + '/v1/contacts', alice, 'POST', {'id': 'si:bob', 'name': 'Bobby'})
-    check(ok(TWO + '/v1/contacts', alice)['items'][0]['name'] == 'Bobby', 'a contact saved on one copy is on the other')
-    ok(TWO + f'/v1/relationships/{BOB}', alice, 'PUT', {'muted': True})
-    check(ok(ONE + '/v1/relationships', alice)['items'][0]['muted'], 'a mute rule set on one copy is on the other')
+    ok(ONE + '/contacts', alice, 'POST', {'id': 'si:bob', 'name': 'Bobby'})
+    check(ok(TWO + '/contacts', alice)['items'][0]['name'] == 'Bobby', 'a contact saved on one copy is on the other')
+    ok(TWO + f'/relationships/{BOB}', alice, 'PUT', {'muted': True})
+    check(ok(ONE + '/relationships', alice)['items'][0]['muted'], 'a mute rule set on one copy is on the other')
     key = str(uuid.uuid4())
     with concurrent.futures.ThreadPoolExecutor(20) as pool:
         first = {m['id'] for m in pool.map(lambda i: send((ONE, TWO)[i % 2], alice, 'si:bob', 'once', key), range(20))}
-    check(len(first) == 1 and ok(ONE + '/v1/messages', bob)['total'] == 1, 'one message sent 20 times to both copies at once is one message')
-    ok(ONE + '/v1/auth/logout', headers={**session, 'Origin': 'https://contacts.example.test'}, method='POST', body={})
-    check(request(TWO + '/v1/me', headers=session)[0] == 401, 'signing out on one copy signs out on the other')
+    check(len(first) == 1 and ok(ONE + '/messages', bob)['total'] == 1, 'one message sent 20 times to both copies at once is one message')
+    ok(ONE + '/auth/logout', headers={**session, 'Origin': 'https://contacts.example.test'}, method='POST', body={})
+    check(request(TWO + '/me', headers=session)[0] == 401, 'signing out on one copy signs out on the other')
 
     biggest = photo(8192)
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        answers = list(pool.map(lambda i: request(ONE + '/v1/photos', alice, 'POST', biggest, PHOTO), range(4)))
+        answers = list(pool.map(lambda i: request(ONE + '/photos', alice, 'POST', biggest, PHOTO), range(4)))
     check([a[0] for a in answers] == [200] * 4, 'four of the biggest photos at once fit into the memory of one copy')
     saved = json.loads(answers[0][2])['url']
     check(request(TWO + saved, alice)[2][:4] == b'\x89PNG', 'a photo saved on one copy is on the other')
@@ -138,7 +138,7 @@ def together():
     grants = ok(ACCOUNTS + '/test/state')['grants']
     fixture('/test/accounts', life=1800, slow=2)
     with concurrent.futures.ThreadPoolExecutor(30) as pool:
-        asked = [pool.submit(request, (ONE, TWO)[i % 2] + '/v1/settings', eve) for i in range(30)]
+        asked = [pool.submit(request, (ONE, TWO)[i % 2] + '/settings', eve) for i in range(30)]
         time.sleep(1)
         before = time.monotonic()
         check(up(ONE) and up(TWO) and time.monotonic() - before < 1, 'both copies stay ready while 30 requests wait for Accounts')
@@ -149,7 +149,7 @@ def together():
     print('== Timed work and notifications happen once')
     eventually(lambda: {'subscription:' + ALICE, 'subscription:' + BOB} <= {h['what'] for h in handoffs('subscription:')}, 'both people are signed up for notifications', 45)
     today = datetime.now(timezone(timedelta(hours=5, minutes=30)))  # Where the stand-in's Alice lives.
-    ok(ONE + f'/v1/contacts/{BOB}', alice, 'PUT', {'name': 'Bobby', 'birthday_month': today.month, 'birthday_day': today.day})
+    ok(ONE + f'/contacts/{BOB}', alice, 'PUT', {'name': 'Bobby', 'birthday_month': today.month, 'birthday_day': today.day})
     with concurrent.futures.ThreadPoolExecutor(10) as pool:
         ids = [*first] + [m['id'] for m in pool.map(lambda i: send((ONE, TWO)[i % 2], alice, 'si:bob', f'message {i}', str(uuid.uuid4())), range(200))]
     eventually(lambda: len({h['what'] for h in handoffs('message:')}) == 201 and handoffs('birthday:'), '201 notifications and a birthday reminder reach Ting', 120)
@@ -165,7 +165,7 @@ def together():
 def stop():
     print('== One copy is told to stop in the middle of requests')
     alice, bob = sign_in(ONE, 'alice'), sign_in(TWO, 'bob')
-    before = ok(TWO + '/v1/messages', bob)['total']
+    before = ok(TWO + '/messages', bob)['total']
     fixture('/test/accounts', slow=3)
     results, using, busy = [], [ONE], threading.Event()
     busy.set()
@@ -180,7 +180,7 @@ def stop():
         while busy.is_set():
             copy = using[0]
             try:
-                results.append((copy, request(copy + '/v1/contacts', alice)[0]))
+                results.append((copy, request(copy + '/contacts', alice)[0]))
             except OSError as error:
                 results.append((copy, repr(error)))
             time.sleep(0.1)
@@ -189,7 +189,7 @@ def stop():
         # A photo of which the second half arrives long after the copy was told to stop.
         body = photo(1)
         connection = http.client.HTTPConnection(ONE.removeprefix('http://'), timeout=40)
-        connection.putrequest('POST', '/v1/photos')
+        connection.putrequest('POST', '/photos')
         for name, value in {**PHOTO, 'Authorization': 'Bearer ' + alice, 'Content-Length': str(len(body))}.items():
             connection.putheader(name, value)
         connection.endheaders()
@@ -221,7 +221,7 @@ def stop():
     check(not failed, f'none of {len(results)} other requests failed {failed[:3] or ""}')
     check({r[0] for r in results} == {ONE, TWO}, 'they moved from one copy to the other')
     fixture('/test/accounts', slow=0)
-    check(ok(TWO + '/v1/messages', bob)['total'] == before + 15, 'the other copy has all 15 messages')
+    check(ok(TWO + '/messages', bob)['total'] == before + 15, 'the other copy has all 15 messages')
     check(all(send(TWO, alice, 'si:bob', f'while stopping {i}', f'stop-{i}') == saved[f'stop-{i}'] for i in range(15)), 'sending them again to the other copy gives the same answers')
 
 
@@ -239,8 +239,8 @@ def again():
     # Signing in again with the same short-lived token gives the same session, so this one is from before.
     alice, bob = sign_in(ONE, 'alice'), sign_in(TWO, 'bob')
     for copy in (ONE, TWO):
-        check(ok(copy + '/v1/contacts', alice)['items'][0]['name'] == 'Bobby', 'the contact is still on ' + copy)
-        check(ok(copy + '/v1/messages', bob)['total'] == 216, 'all 216 messages are still on ' + copy)
+        check(ok(copy + '/contacts', alice)['items'][0]['name'] == 'Bobby', 'the contact is still on ' + copy)
+        check(ok(copy + '/messages', bob)['total'] == 216, 'all 216 messages are still on ' + copy)
     eventually(lambda: len({h['what'] for h in handoffs('message:')}) == 216, 'all 216 notifications reached Ting', 30)
     time.sleep(5)
     check(len(handoffs('message:')) == 216, 'none of them was sent again')
@@ -248,7 +248,7 @@ def again():
 
 def crash():
     alice, bob = sign_in(ONE, 'alice'), sign_in(ONE, 'bob')
-    before = ok(ONE + '/v1/messages', bob)['total']
+    before = ok(ONE + '/messages', bob)['total']
     cut = []
 
     def message(i):
@@ -273,8 +273,8 @@ def crash():
             one.cancel()
         ids = [one.result() for one in first + rest if not one.cancelled()]
     check(cut, f'the crash cut off requests, and {len(set(cut))} messages were sent again')
-    check(len(set(ids)) == len(ids) and ok(ONE + '/v1/messages', bob)['total'] == before + len(ids), f'all {len(ids)} messages are saved, each of them once')
-    check(ok(ONE + '/v1/contacts', alice)['items'][0]['name'] == 'Bobby', 'the sign-in and the contacts are still there')
+    check(len(set(ids)) == len(ids) and ok(ONE + '/messages', bob)['total'] == before + len(ids), f'all {len(ids)} messages are saved, each of them once')
+    check(ok(ONE + '/contacts', alice)['items'][0]['name'] == 'Bobby', 'the sign-in and the contacts are still there')
     eventually(lambda: {'message:' + i for i in ids} <= {h['what'] for h in handoffs('message:')}, 'every notification reached Ting, also those the crash cut off', 180)
 
 
@@ -282,18 +282,18 @@ def old():
     """On a database of version 0.2.0, filled by old-data.sql."""
     eventually(lambda: up(ONE), 'a copy starts on the old data', 60)
     alice, bob = sign_in(ONE, 'alice'), sign_in(ONE, 'bob')
-    contacts = {c['name']: c for c in ok(ONE + '/v1/contacts', alice)['items']}
+    contacts = {c['name']: c for c in ok(ONE + '/contacts', alice)['items']}
     check(set(contacts) == {'Böbby 🎉 "the \\ best"', '通讯录'}, 'both old contacts are there, emoji and quotes too')
     friend = contacts['Böbby 🎉 "the \\ best"']
     check((friend['note'], friend['trust'], friend['birthday_month'], friend['birthday_day'], friend['birthday_year']) == ("Two\nlines\tand a tab, 'quoted'", 255, 2, 29, None), 'with every detail')
     check(contacts['通讯录']['note'] == 'long 🌱 ' * 5000, 'also a very long note, of a person with an ID from before UUIDs')
-    check(request(ONE + '/v1/photos/old-photo', alice)[2] == bytes.fromhex('89504e470d0a1a0a00ff00'), 'an old photo opens')
-    rule = ok(ONE + '/v1/relationships', alice)['items'][0]
-    check(rule['muted'] and rule['blocked'] and ok(ONE + '/v1/settings', alice)['mute_unknown'], 'mute, block and settings still count')
-    inbox = ok(ONE + '/v1/messages', bob)
+    check(request(ONE + '/photos/old-photo', alice)[2] == bytes.fromhex('89504e470d0a1a0a00ff00'), 'an old photo opens')
+    rule = ok(ONE + '/relationships', alice)['items'][0]
+    check(rule['muted'] and rule['blocked'] and ok(ONE + '/settings', alice)['mute_unknown'], 'mute, block and settings still count')
+    inbox = ok(ONE + '/messages', bob)
     check((inbox['total'], inbox['unread'], [m['id'] for m in inbox['items'][:3]]) == (29, 11, ['old-30', 'old-29', 'old-28']), 'old messages are in order, deleted ones stay deleted, read ones stay read')
     new = send(ONE, alice, 'si:bob', 'New', 'new')['id']
-    check(ok(ONE + '/v1/messages', bob)['items'][0]['id'] == new, 'a new message comes after the old ones, so the counters moved too')
+    check(ok(ONE + '/messages', bob)['items'][0]['id'] == new, 'a new message comes after the old ones, so the counters moved too')
     eventually(lambda: {'message:old-30', 'message:' + new} <= {h['what'] for h in handoffs('message:')}, 'a notification that was waiting is sent now', 60)
     check([h['what'] for h in handoffs('message:old')] == ['message:old-30'], 'and those sent before are not sent again')
 

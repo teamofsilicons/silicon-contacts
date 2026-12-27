@@ -5,10 +5,10 @@ use axum::extract::State;
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
-            "/v1/integrations/developer/connection",
+            "/integrations/developer/connection",
             get(connection).post(connect).delete(disconnect),
         )
-        .route("/v1/integrations/developer/lookup", get(lookup))
+        .route("/integrations/developer/lookup", get(lookup))
 }
 pub async fn actor(app: &App, h: &HeaderMap, connected: bool) -> Result<auth::Actor> {
     let token = h
@@ -132,11 +132,11 @@ mod tests {
         sqlx::migrate!("../../migrations").run(&db).await?;
         let owner = uuid::Uuid::new_v4().to_string();
         let peer = uuid::Uuid::new_v4().to_string();
-        let accounts=Router::new().route("/v1/userinfo",get(|h:HeaderMap|async move{
+        let accounts=Router::new().route("/userinfo",get(|h:HeaderMap|async move{
        let token=h.get("authorization").and_then(|v|v.to_str().ok()).unwrap_or("").trim_start_matches("Bearer ");
        let (aud,id)=token.split_once(':').unwrap_or(("wrong",""));
        Json(json!({"uuid":id,"sub":id,"id":"c:contact-owner","kind":"carbon","display_name":"Owner","membership_id":format!("{aud}:{id}")}))
-    })).route("/v1/accounts/{id}",get(|axum::extract::Path(id):axum::extract::Path<String>|async move{
+    })).route("/accounts/{id}",get(|axum::extract::Path(id):axum::extract::Path<String>|async move{
        Json(json!({"uuid":id,"id":"si:contact-peer","kind":"silicon","status":"active","display_name":"Peer","pfp_url":"https://example.test/avatar.png"}))
     }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -167,9 +167,9 @@ mod tests {
         });
         let http = reqwest::Client::new();
         let auth = format!("Developer developer:{owner}");
-        let root = format!("{url}/v1/integrations/developer");
+        let root = format!("{url}/integrations/developer");
         assert_eq!(
-            http.get(format!("{url}/v1/contacts"))
+            http.get(format!("{url}/contacts"))
                 .header("authorization", &auth)
                 .send()
                 .await?
@@ -203,10 +203,10 @@ mod tests {
                 .status(),
             200
         );
-        let response=http.post(format!("{url}/v1/contacts")).header("authorization",&auth).json(&json!({"id":peer,"name":"My trusted assistant","trust":230,"note":"Keep this note","email":"local@example.test"})).send().await?;
+        let response=http.post(format!("{url}/contacts")).header("authorization",&auth).json(&json!({"id":peer,"name":"My trusted assistant","trust":230,"note":"Keep this note","email":"local@example.test"})).send().await?;
         assert!(response.status().is_success(), "{}", response.text().await?);
         let list: Value = http
-            .get(format!("{url}/v1/contacts"))
+            .get(format!("{url}/contacts"))
             .header("authorization", &auth)
             .send()
             .await?
@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(count, 1);
         for path in ["messages", "settings", "relationships"] {
             assert_eq!(
-                http.get(format!("{url}/v1/{path}"))
+                http.get(format!("{url}/{path}"))
                     .header("authorization", &auth)
                     .send()
                     .await?
@@ -241,7 +241,7 @@ mod tests {
             200
         );
         assert_eq!(
-            http.get(format!("{url}/v1/contacts"))
+            http.get(format!("{url}/contacts"))
                 .header("authorization", &auth)
                 .send()
                 .await?

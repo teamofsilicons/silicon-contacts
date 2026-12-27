@@ -48,7 +48,7 @@ export function Contact({ uuid }: { uuid: string }) {
       </>
     );
   const relate = (change: { muted?: boolean; blocked?: boolean }) =>
-    act(() => request(`/v1/relationships/${uuid}`, "PUT", change));
+    act(() => request(`/relationships/${uuid}`, "PUT", change));
   const details: [string, string, string?][] = [
     ["Email", contact.email, `mailto:${contact.email}`],
     ["Phone", contact.phone, `tel:${contact.phone}`],
@@ -162,7 +162,7 @@ export function Contact({ uuid }: { uuid: string }) {
                   body: `${contact.name} will be removed from your contacts. Your message history, mute and block settings stay.`,
                   action: "Remove",
                   run: async () => {
-                    await request(`/v1/contacts/${uuid}`, "DELETE");
+                    await request(`/contacts/${uuid}`, "DELETE");
                     navigate("/");
                     client.setQueryData(["contacts"], {
                       ...contacts.data!,

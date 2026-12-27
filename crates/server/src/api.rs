@@ -12,25 +12,25 @@ static PHOTO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// How long a listed name and picture stand before Accounts is asked again. All people who use Contacts
 /// share the 600 accounts a minute that Contacts may ask about.
 const PROFILE_SECONDS: i64 = 600;
-/// The most people one `POST /v1/lookup` asks for.
+/// The most people one `POST /lookup` asks for.
 const PEOPLE: usize = 100;
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/v1/lookup", get(lookup).post(people))
-        .route("/v1/contacts", get(contacts).post(save_contact))
+        .route("/lookup", get(lookup).post(people))
+        .route("/contacts", get(contacts).post(save_contact))
         .route(
-            "/v1/contacts/{id}",
+            "/contacts/{id}",
             get(contact).put(update_contact).delete(remove_contact),
         )
-        .route("/v1/relationships", get(relationships))
-        .route("/v1/relationships/{id}", put(relationship))
-        .route("/v1/settings", get(settings).patch(set_settings))
-        .route("/v1/messages", get(messages).post(send))
-        .route("/v1/conversations", get(conversations))
-        .route("/v1/messages/read", post(read))
-        .route("/v1/messages/{id}", axum::routing::delete(delete_message))
-        .route("/v1/photos", post(upload_photo))
-        .route("/v1/photos/{id}", get(photo))
+        .route("/relationships", get(relationships))
+        .route("/relationships/{id}", put(relationship))
+        .route("/settings", get(settings).patch(set_settings))
+        .route("/messages", get(messages).post(send))
+        .route("/conversations", get(conversations))
+        .route("/messages/read", post(read))
+        .route("/messages/{id}", axum::routing::delete(delete_message))
+        .route("/photos", post(upload_photo))
+        .route("/photos/{id}", get(photo))
 }
 // Each page query shares its filter with its count, so the two cannot drift apart.
 // Macros keep every statement a compile-time literal; no SQL is assembled at run time.
@@ -1008,7 +1008,7 @@ async fn upload_photo(
         .bind(now())
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"id":id,"url":format!("/v1/photos/{id}")})))
+    Ok(Json(json!({"id":id,"url":format!("/photos/{id}")})))
 }
 async fn photo(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
     let a = auth::actor(&app, &h, "contacts.read").await?;

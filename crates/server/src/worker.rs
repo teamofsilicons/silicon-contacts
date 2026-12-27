@@ -72,7 +72,7 @@ async fn register(app: &App) -> Result<()> {
         let r = app
             .http
             .post(format!(
-                "{}/v1/apps/{}/types",
+                "{}/apps/{}/types",
                 app.config.ting_url, app.config.app_id
             ))
             .bearer_auth(&proof)
@@ -141,7 +141,7 @@ pub(crate) async fn register_subscription(
         .await?;
     let r = app
         .http
-        .post(format!("{}/v1/subscriptions", app.config.ting_url))
+        .post(format!("{}/subscriptions", app.config.ting_url))
         .bearer_auth(p.proof_token.expose())
         .json(&json!({"app_id":app.config.app_id,"for":owner}))
         .send()
@@ -411,7 +411,7 @@ async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
     let proof = proof(app, "tings.send", key).await?;
     let r = app
         .http
-        .post(format!("{}/v1/tings", app.config.ting_url))
+        .post(format!("{}/tings", app.config.ting_url))
         .bearer_auth(proof)
         .json(&p["notification"])
         .send()

@@ -120,14 +120,14 @@ const retry = (n: number, e: Error) =>
 export const useMe = () =>
   useQuery({
     queryKey: ["me"],
-    queryFn: () => request<{ account: Account }>("/v1/me"),
+    queryFn: () => request<{ account: Account }>("/me"),
     retry,
     staleTime: 30_000,
   });
 export const useContacts = () =>
   useQuery({
     queryKey: ["contacts"],
-    queryFn: () => every<Contact>("/v1/contacts"),
+    queryFn: () => every<Contact>("/contacts"),
     retry,
     staleTime: 30_000,
   });
@@ -135,7 +135,7 @@ export const useContacts = () =>
 export const useConversations = () =>
   useQuery({
     queryKey: ["conversations"],
-    queryFn: () => every<Conversation>("/v1/conversations"),
+    queryFn: () => every<Conversation>("/conversations"),
     retry,
     refetchInterval: 5000,
   });
@@ -146,7 +146,7 @@ export const useMessages = (peer: string) =>
     queryKey: ["messages", peer],
     queryFn: ({ pageParam }) =>
       request<{ items: Message[]; total: number; offset: number }>(
-        `/v1/messages?peer=${encodeURIComponent(peer)}&limit=${PAGE}&offset=${pageParam}`,
+        `/messages?peer=${encodeURIComponent(peer)}&limit=${PAGE}&offset=${pageParam}`,
       ),
     initialPageParam: 0,
     getNextPageParam: (page) =>
@@ -158,12 +158,12 @@ export const useMessages = (peer: string) =>
 export const useRelations = () =>
   useQuery({
     queryKey: ["relations"],
-    queryFn: () => request<{ items: Relation[] }>("/v1/relationships"),
+    queryFn: () => request<{ items: Relation[] }>("/relationships"),
     retry,
   });
 export const useSettings = () =>
   useQuery({
     queryKey: ["settings"],
-    queryFn: () => request<Settings>("/v1/settings"),
+    queryFn: () => request<Settings>("/settings"),
     retry,
   });

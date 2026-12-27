@@ -151,7 +151,7 @@ export function App() {
 
   async function signOut() {
     try {
-      await request("/v1/auth/logout", "POST", {});
+      await request("/auth/logout", "POST", {});
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 401))
         return shell.notify("You’re still signed in", message(e));
