@@ -1,6 +1,6 @@
 # The Contacts backend
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -28,7 +28,7 @@ The program has two commands. `migrate` updates the database and ends. `serve` r
 
 **Sending a message** (`send` in `src/api.rs`): the recipient's rules are checked first, because blocked and unwanted senders are refused. The message, its notification and the answer are then saved together. The same `Idempotency-Key` always gets the same answer, so a retry never sends twice.
 
-**Notifications** (`src/worker.rs`, `src/ting.rs`): a loop in the same program runs every two seconds and hands waiting notifications to Ting. A failed one waits a little longer each time, up to about four minutes. The loop also creates birthday reminders at midnight and an unread reminder after 20:00, in the person's own time zone.
+**Notifications** (`src/worker.rs`, `src/ting.rs`): a loop in the same program runs every two seconds and hands waiting notifications to Ting. A failed one waits a little longer each time, up to about four minutes. To show Ting that it is Contacts, the loop asks Accounts for a proof that lasts five minutes and uses it for every notification, until less than a minute is left or Ting refuses it. The proof is only in memory. The loop also creates birthday reminders at midnight and an unread reminder after 20:00, in the person's own time zone.
 
 **Several copies** of the program can run at the same time and share all of this through the database. [How that works](../../deploy/pods/README.md).
 

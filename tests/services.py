@@ -20,6 +20,8 @@ TOKENS={};REFRESH={};CODES={};RECEIPTS={};PROOFS={};EVENTS={};MEMBERS={};SUBS=se
 LIFE=1800;SLOW=0;BUSY=set()
 # Every notification and subscription that was accepted, repeated ones too, and which copy of Contacts sent it.
 HANDOFFS=[]
+# Every proof Contacts asked for to use with Ting, and those that Ting refuses from now on.
+APP_PROOFS=[];REFUSED=set()
 # How often each call of Accounts was used, and how many people were asked about.
 ASKED={}
 def asked(what,n=1):
@@ -75,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/events':return self.respond(200,list(EVENTS.values()))
   if p=='/test/types':return self.respond(200,list(TYPES.values()))
   if p=='/test/deliveries':return self.respond(200,DELIVERIES.get(q['session_id'][0],[]))
-  if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS)})
+  if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS),'proofs':[p['scopes'] for p in APP_PROOFS]})
   if p.startswith('/v1/apps/silicon-contacts/users/'):
    asked('user')
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle),None)
@@ -118,6 +120,7 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/directory':DIRECTORY=body['enabled'];return self.respond(200,{'ok':True})
   if p=='/test/expire-refresh':EXPIRE_REFRESH=True;return self.respond(200,{'ok':True})
   if p=='/test/ting':FAIL_TING=body.get('fail',FAIL_TING);FAIL_HISTORY=body.get('history_fail',FAIL_HISTORY);return self.respond(200,{'ok':True})
+  if p=='/test/refuse-proofs':REFUSED.update(x['proof_token'] for x in APP_PROOFS);return self.respond(200,{'ok':True})
   if p=='/test/seed-event':EVENTS[body['key']]=body;return self.respond(200,{'ok':True})
   if p=='/test/receiver':RECEIVERS[body['session_id']]=body['owner'];DELIVERIES.setdefault(body['session_id'],[]);return self.respond(200,{'ok':True})
   if p=='/test/close-receiver':RECEIVERS.pop(body['session_id'],None);return self.respond(200,{'ok':True})
@@ -169,7 +172,11 @@ class Handler(BaseHTTPRequestHandler):
     if REFRESH[token]==who:REFRESH.pop(token)
    return self.respond(200,{})
   if p=='/v1/proofs/verify':asked('proof');return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
-  if p in ['/v1/proofs/app-verification','/v1/proofs/user-verification']:return self.respond(200,{'proof_token':'sap_fixture','scopes':body['scopes']})
+  if p in ['/v1/proofs/app-verification','/v1/proofs/user-verification']:
+   issued={'proof_token':'sap_'+uuid.uuid4().hex,'expires_at':(datetime.now(timezone.utc)+timedelta(seconds=body['access_ttl_seconds'])).isoformat(),'scopes':body['scopes']}
+   if p.endswith('app-verification'):APP_PROOFS.append(issued)
+   return self.respond(201,issued)
+  if self.headers.get('authorization','').removeprefix('Bearer ') in REFUSED:return self.fail(403,'permission_denied')
   if p.endswith('/types'):
    if not valid_type(body.get('type')) or not isinstance(body.get('schema'),(dict,bool)) or not body.get('description'):return self.fail(422,'invalid_request')
    if body['type'] in TYPES:return self.respond(200,TYPES[body['type']]) if TYPES[body['type']]==body else self.fail(409,'type_exists')

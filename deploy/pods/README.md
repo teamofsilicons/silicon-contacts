@@ -23,7 +23,7 @@ The program has two commands:
 - **`migrate`** updates the database and ends. It runs once before an update. The version before it is still working at that moment, so a release only adds tables and columns. A later one may remove them.
 - **`serve`** answers requests on port 8080 with plain HTTP. HTTPS ends in front of the pod.
 
-**Everything is in Postgres:** sign-ins that are under way, sessions, photos, messages, waiting notifications, and the answers to requests that may be repeated. A copy remembers only what Accounts says about its own address.
+**Everything is in Postgres:** sign-ins that are under way, sessions, photos, messages, waiting notifications, and the answers to requests that may be repeated. A copy remembers only what Accounts says about its own address, and its proofs for Ting for a few minutes. Each copy asks for its own.
 
 **Notifications and reminders** run inside every copy. A waiting notification is locked by the copy that sends it (`FOR UPDATE SKIP LOCKED`). Each round of reminders belongs to the copy that first moves the time forward in the table `timed_work`, once every 30 seconds.
 

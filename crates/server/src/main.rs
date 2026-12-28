@@ -38,6 +38,8 @@ pub struct App {
     http: reqwest::Client,
     config: Arc<Config>,
     stopping: watch::Receiver<bool>,
+    /// The proofs for Ting that can be used again. Only here: never saved, never logged.
+    proofs: Arc<worker::Proofs>,
 }
 pub struct Config {
     app_id: String,
@@ -288,6 +290,7 @@ async fn serve() -> anyhow::Result<()> {
         db: database()?,
         config: Arc::new(cfg),
         stopping,
+        proofs: Arc::default(),
     };
     let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()

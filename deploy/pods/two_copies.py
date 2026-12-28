@@ -230,7 +230,7 @@ def logs():
     check(lines and all('level' in line and 'timestamp' in line for line in lines), f'all {len(lines)} log lines are JSON')
     check(lines[-1]['fields']['message'] == 'Contacts stopped', 'the last one says that it finished its work')
     text = json.dumps(lines)
-    check(not any(secret in text for secret in ('test_access_', 'test_refresh_', 'slt_test_', 'while stopping', 'local-test-only')), 'no token, secret or message is in the log')
+    check(not any(secret in text for secret in ('test_access_', 'test_refresh_', 'slt_test_', 'sap_', 'while stopping', 'local-test-only')), 'no token, secret or message is in the log')
 
 
 def again():

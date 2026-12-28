@@ -267,6 +267,7 @@ def main():
  eventually(lambda:int(db("SELECT attempts FROM outbox WHERE payload->>'message_id'='"+pending['id']+"'"))>0,'Ting failure recorded in durable outbox')
  ok('/test/ting',method='POST',body={'fail':False},base=FIXTURE)
  eventually(lambda:any(x['data'].get('message_id')==pending['id'] for x in ok('/test/events',base=FIXTURE)),'queued notification recovers after Ting outage')
+ proof_reuse(b)
  legacy_recovery(b)
  session_delivery(b)
  db("UPDATE sessions SET expires_at=0 WHERE owner='"+ALICE+"'")
@@ -774,6 +775,18 @@ def session_delivery(sender_token):
  offline=ok('/v1/messages',sender_token,'POST',{'to':'c:alice','body':'All recipient sessions offline','session_id':'recv_sender_a'},str(uuid.uuid4()))
  check(db("SELECT count(*) FROM messages WHERE id='"+offline['id']+"' AND read_at IS NULL")=='1','offline recipient message remains durable and unread')
  eventually(lambda:feedback_state(offline['id'])=='sent','sender confirmation does not depend on a connected recipient')
+
+def proof_reuse(sender_token):
+ """One proof for Ting serves many notifications, until Ting refuses it."""
+ def proofs():return ok('/test/state',base=FIXTURE)['proofs'].count(['tings.send'])
+ def deliver(count):
+  ids={send(sender_token,'c:alice','Proof '+str(i))[1]['id'] for i in range(count)}
+  eventually(lambda:ids<={x['data'].get('message_id') for x in ok('/test/events',base=FIXTURE)},str(count)+' notifications reach Ting')
+ before=proofs();deliver(10);asked=proofs()-before
+ check(asked<=len(COPIES),'they share one proof '+str(asked))
+ ok('/test/refuse-proofs',method='POST',body={},base=FIXTURE)
+ before=proofs();deliver(10);asked=proofs()-before
+ check(1<=asked<=len(COPIES),'after Ting refuses a proof, one new proof is asked for '+str(asked))
 
 def legacy_recovery(sender_token):
  def quote(value):return "'"+value.replace("'","''")+"'"
