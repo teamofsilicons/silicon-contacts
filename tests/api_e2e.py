@@ -293,6 +293,7 @@ def main():
  eventually(lambda:db("SELECT count(*) FROM oauth_flows WHERE state_hash='abandoned'")=='0','abandoned sign-in attempts are purged')
  interface_access(a,b)
  many_people()
+ remembered_sign_ins()
  every_call()
  browser_session(a) # Signs Alice out everywhere, so it comes last.
  print(json.dumps({'passed':len(checks),'scenarios':checks},indent=2))
@@ -339,14 +340,46 @@ def many_people():
  # What one request costs.
  proof=ok('/test/proof',method='POST',body={'who':'outsider','scopes':['contacts.read']},base=FIXTURE)['token']
  costs({'proof':1},'a request of another app is one question to Accounts','/v1/contacts',proof,proof=True)
- costs({'introspect':1},'a request of a signed-in person is one question to Accounts','/v1/settings',me)
+ costs({},'another request of a signed-in person asks Accounts nothing','/v1/settings',me)
  db("INSERT INTO contacts(owner,peer,name,created_at,updated_at) SELECT '44444444-4444-4444-8444-444444444444',uuid,public_id,0,0 FROM identities WHERE public_id LIKE 'c:crowd%' ON CONFLICT DO NOTHING")
  db("UPDATE identities SET updated_at=updated_at-601 WHERE public_id LIKE 'c:crowd%'")
  ok('/test/profile',method='POST',body={'who':'crowd7','changes':{'display_name':'New name'}},base=FIXTURE)
  asked();total=ok('/v1/contacts?limit=200',me);cost=asked('lookup','people');names=[x['account']['display_name'] for x in total['items']]
  check(total['total']>=100 and 'New name' in names and 99<=cost['people']<=101,'a list of 100 contacts asks Accounts once about each old name '+str(cost))
- costs({'introspect':1},'and not again for the next list','/v1/contacts?limit=200',me)
+ costs({},'and nothing for the next list','/v1/contacts?limit=200',me)
  ok('/test/directory',method='POST',body={'enabled':False},base=FIXTURE)
+
+def remembered_sign_ins():
+ """How often Accounts is asked about a sign-in, how soon its end counts, and what works without Accounts."""
+ def accounts(**change):ok('/test/accounts',method='POST',body=change,base=FIXTURE)
+ def sign_out(who):ok('/test/sign-out',method='POST',body={'who':who},base=FIXTURE)
+ def answers(token):return {call('/v1/settings',token)[0] for _ in COPIES}
+ def questions():return ok('/test/asked',base=FIXTURE).get('introspect',0)
+ # The timed work asks about sign-ins now and then too, so the best of three counts.
+ for _ in range(3):
+  me=app_access('crowd5');questions()
+  with concurrent.futures.ThreadPoolExecutor(20) as pool:seen=set(pool.map(lambda _:call('/v1/settings',me)[0],range(60)))
+  asked=questions()
+  if asked==len(COPIES):break
+ check(seen=={200} and asked==len(COPIES),f'60 requests are one question to Accounts for each copy ({asked} in all)')
+ forged=me[:-20]+('A'*20 if me[-20:]!='A'*20 else 'B'*20)
+ check(answers(forged)=={401} and answers(me)=={200},'a forged token is refused')
+ other=app_access('crowd6');check(answers(other)=={200},'somebody else is signed in too')
+ sign_out('crowd5');eventually(lambda:answers(me)=={401},'a sign-out counts at once',3)
+ questions();check(answers(other)=={200} and answers(me)=={401},'and only for the one who signed out')
+ # Without the feed an answer still counts, for three minutes at most, which auth.rs tests. What was
+ # missed is told as soon as the feed is back.
+ accounts(feed=False);me=app_access('crowd5');check(answers(me)=={200},'without the feed a sign-in works')
+ questions();check(answers(me)=={200} and questions()==0,'and is remembered');sign_out('crowd5')
+ accounts(feed=True);eventually(lambda:answers(me)=={401},'a sign-out that was missed counts when the feed is back',40)
+ # Accounts is down. A saved name stands for a minute, and longer only then.
+ unknown=app_access('crowd6');accounts(down=True)
+ check(answers(unknown)=={503},'without Accounts a sign-in that is new here is not refused, but has to wait')
+ check(answers(forged)=={401},'a forged one is still refused')
+ check(answers(other)=={200},'one that is known works')
+ db("UPDATE identities SET synced_at=synced_at-61 WHERE public_id='c:crowd6'")
+ check(answers(other)=={200},'also after a minute')
+ accounts(down=False);check(answers(unknown)=={200} and answers(other)=={200},'when Accounts is back, the new one works')
 
 def every_call():
  """Every call once over HTTP: as it should be, without a sign-in, with somebody else's, and with wrong input."""
@@ -759,6 +792,11 @@ def interface_access(alice_session, bob_session):
         "removing an interface contact preserves the mute",
     )
     ok("/test/sign-out", method="POST", body={"who": "interface"}, base=FIXTURE)
+    eventually(
+        lambda: all(call("/v1/contacts", token, origin=origin)[0] == 401 for _ in COPIES),
+        "revocation reaches every copy at once",
+        3,
+    )
     check(
         call("/v1/contacts", token, "POST", snapshot, origin=origin)[0] == 401,
         "revocation prevents the next interface write",

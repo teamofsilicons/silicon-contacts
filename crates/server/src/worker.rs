@@ -498,6 +498,7 @@ mod tests {
         let app = App {
             db: PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap(),
             accounts: AccountsClient::new(&url).unwrap(),
+            checker: TokenChecker::new(AccountsClient::new(&url).unwrap(), "", ""),
             discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
@@ -560,6 +561,11 @@ mod tests {
         let app = App {
             db,
             accounts: AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+            checker: TokenChecker::new(
+                AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+                "",
+                "",
+            ),
             discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {

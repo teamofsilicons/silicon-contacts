@@ -145,6 +145,7 @@ mod tests {
         let app = App {
             db: db.clone(),
             accounts: AccountsClient::new(&accounts_url)?,
+            checker: TokenChecker::new(AccountsClient::new(&accounts_url)?, "", ""),
             discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {

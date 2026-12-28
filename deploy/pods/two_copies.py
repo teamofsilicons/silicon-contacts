@@ -145,6 +145,8 @@ def together():
         check([a.result()[0] for a in asked] == [200] * 30, 'all 30 requests are answered')
     fixture('/test/accounts', slow=0)
     check(ok(ACCOUNTS + '/test/state')['grants'] == grants + 1, 'the sign-in was renewed once')
+    fixture('/test/sign-out', who='eve')
+    eventually(lambda: [request(copy + '/v1/settings', eve)[0] for copy in (ONE, TWO)] == [401, 401], 'when it ends at Accounts, both copies hear it at once', 3)
 
     print('== Timed work and notifications happen once')
     eventually(lambda: {'subscription:' + ALICE, 'subscription:' + BOB} <= {h['what'] for h in handoffs('subscription:')}, 'both people are signed up for notifications', 45)
@@ -230,7 +232,7 @@ def logs():
     check(lines and all('level' in line and 'timestamp' in line for line in lines), f'all {len(lines)} log lines are JSON')
     check(lines[-1]['fields']['message'] == 'Contacts stopped', 'the last one says that it finished its work')
     text = json.dumps(lines)
-    check(not any(secret in text for secret in ('test_access_', 'test_refresh_', 'slt_test_', 'sap_', 'while stopping', 'local-test-only')), 'no token, secret or message is in the log')
+    check(not any(secret in text for secret in ('eyJ', 'sar_', 'slt_test_', 'sap_', 'while stopping', 'local-test-only')), 'no token, secret or message is in the log')
 
 
 def again():

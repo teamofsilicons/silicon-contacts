@@ -31,6 +31,8 @@ backend.contacts.teamofsilicons.com {
 }
 ```
 
+Each copy keeps one connection to the Accounts backend open (`GET /v1/events/stream`), on which it hears who signed out. If something between them closes it, the copy connects again by itself. Until then a sign-out can take three minutes to count.
+
 Register the website's exact origin with Accounts as an allowed origin, and the backend's `/auth/callback` URL for redirects. Keep `timezone` optional. Existing registration also permits the loopback live-test callback on port 8808.
 
 `/readyz` checks a database round trip and returns 503 when it cannot complete within three seconds, and once the copy is stopping. `/healthz` and `/health` only say that the program runs, with the same `{"ok":true}`. The backend's responses are never pages and carry a Content-Security-Policy that allows nothing. Private photos are cached for a day in their owner's browser. Every other response is `no-store`. Abandoned sign-in attempts are deleted after ten minutes. On SIGTERM a copy answers new requests for 10 more seconds, finishes the running ones and ends after at most 25; SIGINT leaves out the 10 seconds. Interrupted notification sends are retried from PostgreSQL with the same Ting event key. Copies share the queue with row locks and leases, and each round of reminders belongs to one of them; an overlap can re-attempt a key, which Ting deduplicates.

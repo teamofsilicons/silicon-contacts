@@ -23,7 +23,7 @@ The program has two commands:
 - **`migrate`** updates the database and ends. It runs once before an update. The version before it is still working at that moment, so a release only adds tables and columns. A later one may remove them.
 - **`serve`** answers requests on port 8080 with plain HTTP. HTTPS ends in front of the pod.
 
-**Everything is in Postgres:** sign-ins that are under way, sessions, photos, messages, waiting notifications, and the answers to requests that may be repeated. A copy remembers only what Accounts says about its own address, and its proofs for Ting for a few minutes. Each copy asks for its own.
+**Everything is in Postgres:** sign-ins that are under way, sessions, photos, messages, waiting notifications, and the answers to requests that may be repeated. A copy remembers only what Accounts says about its own address and about the sign-ins it sees, and its proofs for Ting for a few minutes. Each copy asks for its own.
 
 **Notifications and reminders** run inside every copy. A waiting notification is locked by the copy that sends it (`FOR UPDATE SKIP LOCKED`). Each round of reminders belongs to the copy that first moves the time forward in the table `timed_work`, once every 30 seconds.
 
@@ -46,13 +46,13 @@ bash deploy/pods/two-copies.sh
 
 It needs Docker, builds the image, and starts Postgres, stand-ins for Accounts and Ting, and two copies with a read-only disk. It takes about four minutes after the build, opens no port, and removes everything it started. It checks:
 
-1. What one copy saves, the other has at once. The same for a sign-in, also one that starts on one copy and ends on the other.
+1. What one copy saves, the other has at once. The same for a sign-in, also one that starts on one copy and ends on the other. When it ends at Accounts, both copies hear it.
 2. The biggest photos fit into the memory, and notifications and reminders are sent once.
 3. A copy is stopped in the middle of requests, and none of them fails.
 4. Both copies start again with nothing kept, and everything is still there.
 5. The only copy is killed in the middle of hundreds of messages and starts again. Every message is saved once, and every notification arrives.
 
-Left out, because Contacts has none: live connections, and files outside the database.
+Left out, because Contacts has none: live connections of people, and files outside the database.
 
 The complete test of the API runs against the same image. Each request goes to the other copy than the one before it. All tests together, in about six minutes:
 
@@ -66,7 +66,10 @@ It asks every call as it should be, without a sign-in, with somebody else's, and
 
 All people who use Contacts share its limit of 600 lookups a minute at Accounts, so it asks as little as it can:
 
-- **Each request: one question,** whether the sign-in or proof still counts. So a sign-out works at once. The person's own name and time zone are read once a minute, and for every `GET /v1/me`.
+- **Each sign-in: one question** by each copy, whether it still counts. The copy remembers the answer until the access token expires, after half an hour at most. It keeps one connection to Accounts open, on which it hears who signed out, normally within a second. While that connection is broken, an answer counts for three minutes from when it was asked for.
+- **Each request with a proof of another app: one question.**
+- **A person's own name and time zone** are read once a minute, and for every `GET /v1/me`.
+- **When Accounts is down,** people go on whose sign-in a copy asked about in the last three minutes, until those are over, with the name and time zone saved before. Everybody else gets a 503 and stays signed in.
 - **Lists:** names and pictures are read again after ten minutes. Today that is one question for each person. The next Accounts package has one for 100 people.
 - **Opening or saving a contact, muting, blocking, sending a message, and `GET /v1/lookup`** always ask about that one person.
 

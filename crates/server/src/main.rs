@@ -19,7 +19,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use silicon_accounts_client::{AccountsClient, AppClient, types::OidcDiscovery};
+use silicon_accounts_client::{AccountsClient, AppClient, TokenChecker, types::OidcDiscovery};
 use silicon_contacts_client::endpoints;
 use sqlx::{PgPool, Row};
 use std::{sync::Arc, time::Duration};
@@ -34,6 +34,8 @@ const STOP: Duration = Duration::from_secs(25);
 pub struct App {
     db: PgPool,
     accounts: AccountsClient,
+    /// Knows which access tokens are live. The whole copy shares it, because it remembers the answers.
+    checker: TokenChecker,
     discovery: Arc<tokio::sync::OnceCell<OidcDiscovery>>,
     http: reqwest::Client,
     config: Arc<Config>,
@@ -278,11 +280,13 @@ async fn serve() -> anyhow::Result<()> {
         key,
     };
     let (stop, stopping) = watch::channel(false);
+    let accounts = AccountsClient::builder()
+        .base_url(endpoints::ACCOUNTS_BACKEND.read()?)
+        .timeout(Duration::from_secs(10))
+        .build()?;
     let app = App {
-        accounts: AccountsClient::builder()
-            .base_url(endpoints::ACCOUNTS_BACKEND.read()?)
-            .timeout(Duration::from_secs(10))
-            .build()?,
+        checker: TokenChecker::new(accounts.clone(), &cfg.app_id, &cfg.app_secret),
+        accounts,
         discovery: Arc::default(),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
