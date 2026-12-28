@@ -146,7 +146,7 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 }
 ```
 
-`id` is required for POST and may be an Accounts UUID. PUT resolves its path. `name` is required, up to 200 UTF-8 bytes; note ≤10,000 bytes, phone ≤100, email ≤320. Trust defaults to 1; 0 represents unsaved and must be expressed by removal. A month/day pair is required when any birthday field is present. Yearless February 29 is accepted; dated birthdays must be valid. A contact cannot be the caller itself.
+`id` is required for POST and may be an Accounts UUID. PUT resolves its path. `name` is required, up to 200 characters; note ≤10,000, phone ≤100, email ≤320. A character is a Unicode code point, so a vowel sign in Hindi counts as one of its own. Trust defaults to 1; 0 represents unsaved and must be expressed by removal. A month/day pair is required when any birthday field is present. Yearless February 29 is accepted; dated birthdays must be valid. A contact cannot be the caller itself.
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
@@ -164,7 +164,7 @@ URL.revokeObjectURL(image);
 
 ## Messages and policy
 
-POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header of 1–200 bytes. The body must contain non-whitespace text and fit in 10,000 UTF-8 bytes. Generate one key per intentional send. Persist the key, exact body and recipient UUID while awaiting a receipt. Replaying the request recovers the same result. Changing the recipient or text for a used key returns 409. Concurrent retries create one durable message, at most one recipient notification, and at most one requested sender confirmation.
+POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header of 1–200 bytes. The body must contain non-whitespace text and fit in 10,000 characters. Generate one key per intentional send. Persist the key, exact body and recipient UUID while awaiting a receipt. Replaying the request recovers the same result. Changing the recipient or text for a used key returns 409. Concurrent retries create one durable message, at most one recipient notification, and at most one requested sender confirmation.
 
 ```json
 {"id":"8be0c36d-8c1a-45ec-9030-361bc015e67f","sender":"11111111-1111-4111-8111-111111111111","recipient":"22222222-2222-4222-8222-222222222222","body":"Hello","created_at":1794956400,"read_at":null,"notification":"pending"}

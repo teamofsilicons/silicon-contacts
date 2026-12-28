@@ -428,6 +428,14 @@ def every_call():
  # Wrong input.
  for method,path,body in [('GET','/v1/lookup',None),('GET','/v1/lookup?q=nobody!',None),('POST','/v1/lookup',{'ids':[]}),('GET','/v1/contacts?offset=-1',None),('POST','/v1/contacts',{'name':'x'}),('POST','/v1/contacts',{'id':BOB,'name':' '}),('POST','/v1/contacts',{'id':'nobody!','name':'x'}),('PUT','/v1/contacts/'+BOB,{'name':'x','birthday_day':31,'birthday_month':2}),('PUT','/v1/contacts/'+BOB,{'name':'x','surprise':1}),('GET','/v1/contacts/no!',None),('PUT','/v1/relationships/'+BOB,{'muted':'yes'}),('PATCH','/v1/settings',{'surprise':True}),('GET','/v1/messages?offset=-1',None),('GET','/v1/conversations?offset=-1',None),('POST','/v1/messages',{'to':BOB,'body':' '}),('POST','/v1/messages',{'to':BOB,'body':'x'*10001}),('POST','/v1/messages/read',{'ids':['x']*1001})]:
   refused(422,'wrong input',method,path,body)
+ # Limits count characters, not bytes: a Hindi letter has three, an emoji four.
+ hindi=('नमस्ते '*29)[:199]+'न';long='न'*9999+'🌱';full={'name':hindi,'note':long,'phone':'९'*100,'email':'न'*320}
+ saved=normal('PUT','/v1/contacts/'+BOB,full);check(len(hindi)==200 and {k:saved[k] for k in full}==full==(lambda v:{k:v[k] for k in full})(normal('GET','/v1/contacts/'+BOB)),'a contact can fill every limit in Hindi')
+ for field in full:refused(422,'one character too many','PUT','/v1/contacts/'+BOB,{**full,field:full[field]+'न'})
+ sent=normal('POST','/v1/messages',{'to':BOB,'body':long});check(sent['body']==long,'a message can have 10,000 characters in Hindi')
+ refused(422,'one character too many','POST','/v1/messages',{'to':BOB,'body':long+'न'})
+ eventually(lambda:db("SELECT status FROM outbox WHERE event_key='message:"+sent['id']+"'")=='sent','and its notification reaches Ting')
+ normal('DELETE','/v1/messages/'+sent['id']);normal('PUT','/v1/contacts/'+BOB,{'name':secret})
  check(call('/v1/messages',me,'POST',{'to':BOB,'body':'x'})[0]==422,'a message needs a key, so that sending it again is safe')
  check([upload(me,data)[0] for data in [b'not a picture',b'']]==[422,422] and upload(me,b'x'*(5*1024*1024+1))[0]==413,'what is not a picture, or too big, is refused')
  refused(422,'wrong input','GET','/v1/integrations/developer/lookup?q=nobody!',**dev)

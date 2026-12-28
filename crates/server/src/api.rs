@@ -356,12 +356,16 @@ struct ContactInput {
     birthday_year: Option<i32>,
     trust: Option<u8>,
 }
+/// Whether a text has more Unicode characters than that, however many bytes each of them takes.
+fn longer(text: &str, characters: usize) -> bool {
+    text.chars().nth(characters).is_some()
+}
 fn validate(c: &ContactInput) -> Result<()> {
     if c.name.trim().is_empty()
-        || c.name.len() > 200
-        || c.note.len() > 10000
-        || c.phone.len() > 100
-        || c.email.len() > 320
+        || longer(&c.name, 200)
+        || longer(&c.note, 10_000)
+        || longer(&c.phone, 100)
+        || longer(&c.email, 320)
     {
         return Err(Error::new(
             422,
@@ -644,7 +648,7 @@ struct Send {
 }
 async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Result<Json<Value>> {
     let a = auth::actor(&app, &h, "messages.write").await?;
-    if v.body.trim().is_empty() || v.body.len() > 10000 {
+    if v.body.trim().is_empty() || longer(&v.body, 10_000) {
         return Err(Error::new(
             422,
             "invalid_message",

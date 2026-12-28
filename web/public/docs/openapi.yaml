@@ -299,7 +299,7 @@ paths:
               additionalProperties: false
               properties:
                 to: { type: string, description: Current public ID or permanent identifier }
-                body: { type: string, minLength: 1, maxLength: 10000, description: Nonblank text up to 10000 UTF-8 bytes }
+                body: { type: string, minLength: 1, maxLength: 10000, description: Nonblank text up to 10000 characters }
                 session_id: { type: [string, 'null'], pattern: '^[A-Za-z0-9_-]{1,255}$', description: Optional initiating Ting receiver for a separate send confirmation }
             example: { to: 'c:recipient', body: Hello }
       responses:
@@ -475,10 +475,10 @@ components:
     ContactFields:
       type: object
       properties:
-        name: { type: string, minLength: 1, maxLength: 200, description: Nonblank saved name up to 200 UTF-8 bytes }
-        note: { type: string, maxLength: 10000, description: Up to 10000 UTF-8 bytes }
-        phone: { type: string, maxLength: 100, description: Up to 100 UTF-8 bytes }
-        email: { type: string, maxLength: 320, description: Up to 320 UTF-8 bytes }
+        name: { type: string, minLength: 1, maxLength: 200, description: Nonblank saved name up to 200 characters }
+        note: { type: string, maxLength: 10000, description: Up to 10000 characters }
+        phone: { type: string, maxLength: 100, description: Up to 100 characters }
+        email: { type: string, maxLength: 320, description: Up to 320 characters }
         photo_id: { type: [string, 'null'], format: uuid }
         birthday_month: { type: [integer, 'null'], minimum: 1, maximum: 12 }
         birthday_day: { type: [integer, 'null'], minimum: 1, maximum: 31 }
