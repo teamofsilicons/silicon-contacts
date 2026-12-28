@@ -2636,9 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-accounts-client"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "554a878bf4c210b0fa9e1779db9088f3d4455b83963a3eabcdb1a7ab7538e94b"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2692,6 +2690,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
+ "ed25519-dalek",
  "image",
  "reqwest",
  "serde",
