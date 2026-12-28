@@ -77,7 +77,7 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 | `/v1/messages/UUID` | DELETE | `messages.write` |
 | `/v1/notifications/subscription` | POST | Direct Contacts app access token |
 
-`/health` is unauthenticated database readiness. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
+`/healthz` and `/health` need no sign-in and give the same answer, `{"ok":true}`, while the program runs. `/readyz` also checks the database, and answers 503 without it. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
 
 ## Briefcase incoming shares
 

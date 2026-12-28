@@ -1,6 +1,6 @@
 # Putting the Contacts backend on AWS
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -16,7 +16,7 @@ The files that create the Contacts server and install a release on it. The next 
    - sets up PostgreSQL the first time
    - saves a database backup to S3
    - switches to the new release, updates the database and restarts the program
-   - waits until `/health` answers, then restarts Caddy
+   - waits until `/readyz` answers, then restarts Caddy
 
 The [website](../web/README.md) is not here. It runs on Vercel.
 
@@ -29,7 +29,7 @@ python3 deploy/package.py       # needs the builds and the Caddy download from t
 python3 deploy/install.py --help
 ```
 
-There is no automated test for this folder. After an install, check `/health` and a real sign-in on the website. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
+There is no automated test for this folder. After an install, check `/readyz` and a real sign-in on the website. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
 
 ## Settings and addresses
 

@@ -1,6 +1,6 @@
 # The Contacts backend in pods
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -36,7 +36,7 @@ The program has two commands:
 3. Then it takes no new connection and finishes what is running.
 4. It ends when all is done, and after 25 seconds in any case. A notification that was cut off is sent again by another copy after 30 seconds, with the same key, so Ting shows it once.
 
-**Health:** `/healthz` says that the program runs and asks nobody. `/readyz` also needs the database, but not Accounts or Ting. `/health` is the older public address and stays.
+**Health:** `/healthz` says that the program runs and asks nobody. `/readyz` also needs the database, but not Accounts or Ting. `/health` is the older public address and gives the same answer as `/healthz`.
 
 ## How to run and test it
 

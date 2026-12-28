@@ -318,9 +318,9 @@ async fn serve() -> anyhow::Result<()> {
                 ]),
         );
     let router = Router::new()
-        .route("/healthz", get(|| async { Json(json!({"ok":true})) }))
+        .route("/healthz", get(alive))
         .route("/readyz", get(ready))
-        .route("/health", get(health))
+        .route("/health", get(alive))
         .merge(auth::routes(pages))
         .merge(developer::routes())
         .route(
@@ -363,15 +363,16 @@ async fn serve() -> anyhow::Result<()> {
     }
     Ok(())
 }
+/// Whether the program runs. Anyone may ask, so it says nothing else.
+async fn alive() -> Json<Value> {
+    Json(json!({"ok":true}))
+}
 /// Whether this copy should get requests. Accounts and Ting do not count: when one of them is slow,
 /// taking every copy away would only make it worse.
 async fn ready(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     if app.stopping() {
         return Err(Error::new(503, "stopping", "This copy is stopping."));
     }
-    health(axum::extract::State(app)).await
-}
-async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     let answer = sqlx::query("SELECT 1").execute(&app.db);
     if !matches!(
         tokio::time::timeout(Duration::from_secs(3), answer).await,
