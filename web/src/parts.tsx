@@ -62,7 +62,7 @@ export function Avatar({
   size?: "small" | "large";
 }) {
   const [failed, setFailed] = useState<string[]>([]);
-  const src = [photo && `${at.backend}/photos/${photo}`, account.pfp_url].find(
+  const src = [photo && `${at.backend}/v1/photos/${photo}`, account.pfp_url].find(
     (source) => source && !failed.includes(source),
   );
   useEffect(() => setFailed([]), [photo, account.pfp_url]);

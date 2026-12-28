@@ -98,7 +98,7 @@ export function ContactEditor({
     event.preventDefault();
     void run(async () => {
       const found = await request<Account>(
-        `/lookup?q=${encodeURIComponent(id.trim())}`,
+        `/v1/lookup?q=${encodeURIComponent(id.trim())}`,
       );
       setPeer(found);
       set({ name: found.display_name || found.id });
@@ -108,7 +108,7 @@ export function ContactEditor({
     event.preventDefault();
     const birthday = form.birthday_month !== "none";
     void run(async () => {
-      const saved = await request<Contact>("/contacts", "POST", {
+      const saved = await request<Contact>("/v1/contacts", "POST", {
         ...form,
         id: peer!.uuid,
         trust: Number(form.trust),
@@ -130,7 +130,7 @@ export function ContactEditor({
     void run(async () => {
       const body = new FormData();
       body.append("photo", file);
-      const photo = await request<{ id: string }>("/photos", "POST", body);
+      const photo = await request<{ id: string }>("/v1/photos", "POST", body);
       set({ photo_id: photo.id });
     });
   }
@@ -277,7 +277,7 @@ export function RestrictionEditor({ onClose }: { onClose: () => void }) {
             event.preventDefault();
             void run(async () => {
               await request(
-                `/relationships/${encodeURIComponent(id.trim())}`,
+                `/v1/relationships/${encodeURIComponent(id.trim())}`,
                 "PUT",
                 { muted, blocked },
               );

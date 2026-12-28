@@ -364,9 +364,9 @@ async fn serve() -> anyhow::Result<()> {
     };
     let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()
-        .route("/me", get(auth::me))
+        .route("/v1/me", get(auth::me))
         .route(
-            "/notifications/subscription",
+            "/v1/notifications/subscription",
             axum::routing::post(auth::subscribe),
         )
         .route_layer(from_fn_with_state((app.clone(), true), auth::check_origin))
@@ -397,11 +397,11 @@ async fn serve() -> anyhow::Result<()> {
         .merge(auth::routes(pages))
         .merge(developer::routes())
         .route(
-            "/integrations/dm/contact-check",
+            "/v1/integrations/dm/contact-check",
             axum::routing::post(briefcase::dm_check),
         )
         .route(
-            "/integrations/briefcase/share-check",
+            "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
         )
         .route_layer(from_fn_with_state((app.clone(), false), auth::check_origin))

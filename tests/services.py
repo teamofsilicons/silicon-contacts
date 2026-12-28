@@ -60,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
   u=urlparse(self.path);q=parse_qs(u.query);p=unquote(u.path)
   if p=='/.well-known/openid-configuration':
    at='http://'+self.headers['host']
-   return self.respond(200,{'issuer':'https://accounts.example.test','authorization_endpoint':at+'/authorize','token_endpoint':at+'/oauth/token','jwks_uri':at+'/.well-known/jwks.json'})
+   return self.respond(200,{'issuer':'https://accounts.example.test','authorization_endpoint':at+'/authorize','token_endpoint':at+'/v1/oauth/token','jwks_uri':at+'/.well-known/jwks.json'})
   if p=='/authorize':
    self.send_response(200);self.send_header('content-type','text/html');self.end_headers()
    fields=''.join(f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v[0])}">' for k,v in q.items())
@@ -76,15 +76,15 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/test/types':return self.respond(200,list(TYPES.values()))
   if p=='/test/deliveries':return self.respond(200,DELIVERIES.get(q['session_id'][0],[]))
   if p=='/test/state':return self.respond(200,{'events':len(EVENTS),'subscriptions':len(SUBS),'grants':len(RECEIPTS)})
-  if p.startswith('/apps/silicon-contacts/users/'):
+  if p.startswith('/v1/apps/silicon-contacts/users/'):
    asked('user')
    needle=p.rsplit('/',1)[1];who=next((k for k,v in ACCOUNTS.items() if v['uuid']==needle),None)
    return self.respond(200,{**profile(who),**MEMBERS[who]}) if who in MEMBERS else self.fail(404,'user_not_found')
-  if p=='/userinfo':
+  if p=='/v1/userinfo':
    asked('userinfo');token=self.headers.get('authorization','').removeprefix('Bearer ');who=TOKENS.get(token)
    if not who:return self.fail(401,'invalid_token')
    uuid_=ACCOUNTS[who]['uuid'];return self.respond(200,{**profile(who),'sub':uuid_,'membership_id':APPS.get(token,'silicon-contacts')+':'+uuid_})
-  if p.startswith('/accounts/'):
+  if p.startswith('/v1/accounts/'):
    asked('lookup');asked('people');found=summary(p.rsplit('/',1)[1])
    return self.respond(200,found) if found else self.fail(404,'account_not_found')
   self.fail(404,'not_found')
@@ -140,19 +140,19 @@ class Handler(BaseHTTPRequestHandler):
     for token in [t for t,w in store.items() if w==body['who']]:store.pop(token)
    return self.respond(200,{'ok':True})
   if p=='/test/revoke-proof':PROOFS.pop(body['token'],None);return self.respond(200,{'ok':True})
-  if p=='/oauth/token':
+  if p=='/v1/oauth/token':
    key=self.headers.get('Idempotency-Key');fingerprint=json.dumps(body,sort_keys=True)
    with LOCK:
     if key in BUSY:return self.fail(409,'refresh_in_progress' if 'refresh_token' in body else 'exchange_in_progress')
     if key:BUSY.add(key)
    try:time.sleep(SLOW);return self.exchange(body,key,fingerprint)
    finally:BUSY.discard(key)
-  if p=='/accounts/lookup':
+  if p=='/v1/accounts/lookup':
    needles=body['accounts'];asked('lookup');asked('people',len(needles))
    if not 1<=len(needles)<=100:return self.fail(422,'validation_failed')
    answers=[(needle,summary(needle)) for needle in needles]
    return self.respond(200,{'items':[{'query':needle,**({'account':found} if found else {'error':{'code':'account_not_found','message':'account_not_found'}})} for needle,found in answers]})
-  if p=='/oauth/introspect':
+  if p=='/v1/oauth/introspect':
    asked('introspect')
    time.sleep(SLOW)
    token=body['token'];who=TOKENS.get(token) or REFRESH.get(token)
@@ -161,21 +161,21 @@ class Handler(BaseHTTPRequestHandler):
    if claims.get('outage'):return self.fail(503,'unavailable')
    if claims.get('exp',time.time()+1800)<=time.time():return self.respond(200,{'active':False})
    return self.respond(200,claims)
-  if p=='/oauth/revoke':
+  if p=='/v1/oauth/revoke':
    who=TOKENS.pop(body['token'],None)
    for token in list(TOKENS):
     if TOKENS[token]==who:TOKENS.pop(token)
    for token in list(REFRESH):
     if REFRESH[token]==who:REFRESH.pop(token)
    return self.respond(200,{})
-  if p=='/proofs/verify':asked('proof');return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
-  if p in ['/proofs/app-verification','/proofs/user-verification']:return self.respond(200,{'proof_token':'sap_fixture','scopes':body['scopes']})
+  if p=='/v1/proofs/verify':asked('proof');return self.respond(200,PROOFS.get(body['proof_token'],{'valid':False,'expires_at':None}))
+  if p in ['/v1/proofs/app-verification','/v1/proofs/user-verification']:return self.respond(200,{'proof_token':'sap_fixture','scopes':body['scopes']})
   if p.endswith('/types'):
    if not valid_type(body.get('type')) or not isinstance(body.get('schema'),(dict,bool)) or not body.get('description'):return self.fail(422,'invalid_request')
    if body['type'] in TYPES:return self.respond(200,TYPES[body['type']]) if TYPES[body['type']]==body else self.fail(409,'type_exists')
    TYPES[body['type']]=body;return self.respond(201,{})
-  if p=='/subscriptions':self.accepted('subscription:'+body['for']);SUBS.add(body['for']);return self.respond(201,{})
-  if p=='/sent/query':
+  if p=='/v1/subscriptions':self.accepted('subscription:'+body['for']);SUBS.add(body['for']);return self.respond(201,{})
+  if p=='/v1/sent/query':
    if FAIL_HISTORY:return self.fail(503,'temporarily_unavailable')
    if 'type' in body and not valid_type(body['type']):return self.fail(422,'invalid_request')
    events=[{**v,'id':'msg_'+hashlib.sha256(k.encode()).hexdigest()} for k,v in reversed(list(EVENTS.items()))]
@@ -185,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
    events=[v for v in events if v['for']==body['for'] and ('type' not in body or v['type']==body['type'])]
    start=int(body.get('cursor',0));end=start+body['limit']
    return self.respond(200,{'items':[{k:v for k,v in event.items() if k not in ['data','metadata']} for event in events[start:end]],'next_cursor':str(end) if end<len(events) else None})
-  if p=='/tings':
+  if p=='/v1/tings':
    if FAIL_TING:return self.fail(503,'temporarily_unavailable')
    if not valid_type(body.get('type')):return self.fail(422,'invalid_request')
    if body['key'] in EVENTS and EVENTS[body['key']]!=body:return self.fail(409,'idempotency_conflict')
