@@ -394,9 +394,17 @@ def every_call():
  check(not normal('GET',connection,**dev)['connected'],'the developer portal is not connected before it is asked for')
  refused(403,'not connected','GET','/v1/contacts',**dev)
  normal('POST',connection,**dev);check(secret in str(normal('GET','/v1/contacts?q=only',**dev)),'the connected developer portal reads the contacts')
- check('blocked' not in normal('POST','/v1/lookup',{'ids':[PEER]},**dev)['items'][0],'it does not learn who is muted or blocked')
- for path in ['/v1/messages','/v1/settings','/v1/relationships']:refused(403,'not for the developer portal','GET',path,**dev)
- normal('GET','/v1/integrations/developer/lookup?q='+BOB,**dev);normal('DELETE',connection,**dev)
+ # Every address that this connection may call, about somebody who is saved, muted and blocked. Only
+ # the pictures are left out, which have no contact in them.
+ details={'name':secret};ok('/v1/relationships/'+BOB,me,'PUT',{'muted':True,'blocked':True})
+ answers=[normal('GET','/v1/contacts?q=only',**dev),normal('GET','/v1/contacts/'+BOB,**dev),normal('PUT','/v1/contacts/'+BOB,details,**dev),normal('DELETE','/v1/contacts/'+BOB,**dev),normal('POST','/v1/contacts',{'id':BOB,**details},**dev),
+  normal('GET','/v1/lookup?q='+BOB,**dev),normal('POST','/v1/lookup',{'ids':[BOB,PEER]},**dev),normal('GET','/v1/integrations/developer/lookup?q='+BOB,**dev),normal('GET',connection,**dev),normal('POST',connection,**dev),normal('GET','/v1/me',**dev)]
+ check(BOB in str(answers[0]) and answers[6]['items'][0]['contact']['name']==secret and not re.search("'(muted|blocked)'",str(answers)),'the developer portal does not learn who is muted or blocked')
+ check((lambda v:v['muted'] and v['blocked'])(ok('/v1/contacts/'+BOB,me)),'the person themselves does')
+ ok('/v1/relationships/'+BOB,me,'PUT',{'muted':False,'blocked':False})
+ for method,path,body in [('GET','/v1/messages',None),('POST','/v1/messages',{'to':BOB,'body':'x'}),('DELETE','/v1/messages/'+mine,None),('POST','/v1/messages/read',{'all':True}),('GET','/v1/conversations',None),('GET','/v1/settings',None),('PATCH','/v1/settings',{'mute_unknown':False}),('GET','/v1/relationships',None),('PUT','/v1/relationships/'+BOB,{'muted':True})]:
+  refused(403,'not for the developer portal',method,path,body,**dev)
+ normal('DELETE',connection,**dev)
  refused(403,'disconnected','GET','/v1/contacts',**dev)
  for app,who in [('dm','dm.contact.check'),('briefcase','briefcase.share.check')]:
   path='/v1/integrations/'+('dm/contact-check' if app=='dm' else 'briefcase/share-check');pair={'recipient':BOB,'sender':EVE}

@@ -497,13 +497,13 @@ components:
       allOf:
         - { $ref: '#/components/schemas/ContactFields' }
       type: object
-      required: [uuid, account, name, note, phone, email, photo_id, birthday_month, birthday_day, birthday_year, trust, muted, blocked]
+      required: [uuid, account, name, note, phone, email, photo_id, birthday_month, birthday_day, birthday_year, trust]
       properties:
         uuid: { type: string }
         account: { $ref: '#/components/schemas/Account' }
         trust: { type: integer, minimum: 1, maximum: 255 }
-        muted: { type: boolean }
-        blocked: { type: boolean }
+        muted: { type: boolean, description: Left out for the developer portal }
+        blocked: { type: boolean, description: Left out for the developer portal }
     Person:
       oneOf:
         - type: object

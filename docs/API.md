@@ -125,7 +125,7 @@ To show a list of people your app already knows, ask for all of them with one `P
 ```
 
 - `contact` is what `GET /v1/contacts/UUID` returns (shortened here), or `null` if the caller has not saved this person.
-- `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two.
+- `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two, in this or in any other answer about a contact.
 - A wrong or unknown ID fails alone. No IDs, or more than 100, is 422 `invalid_ids`.
 - A name found by UUID can be ten minutes old, as in lists. Prefer UUIDs: Contacts usually answers them without asking Accounts.
 
