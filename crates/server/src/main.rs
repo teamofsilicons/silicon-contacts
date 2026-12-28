@@ -465,7 +465,7 @@ async fn metrics_health(
     axum::extract::State(app): axum::extract::State<App>,
 ) -> Result<Json<Value>> {
     // Keep the liveness/readiness check in one place while exposing process metrics only here.
-    health(axum::extract::State(app)).await?;
+    let _ = health(axum::extract::State(app)).await?;
     let current = metrics();
     let (storage_used, storage_total) = storage();
     let requests_by_endpoint = current
@@ -485,17 +485,6 @@ async fn metrics_health(
     })))
 }
 
-#[cfg(test)]
-mod health_tests {
-    use super::*;
-
-    #[test]
-    fn resource_helpers_return_optional_values() {
-        let (used, total) = storage();
-        assert!(used.is_none() || total.is_some());
-        assert!(metrics().started.elapsed() < Duration::from_secs(1));
-    }
-}
 /// Waits for the signal, and says how long requests may still come in. Nobody sends any after Ctrl-C.
 async fn told_to_stop() -> Duration {
     #[cfg(unix)]
@@ -512,5 +501,17 @@ async fn told_to_stop() -> Duration {
     {
         let _ = tokio::signal::ctrl_c().await;
         Duration::ZERO
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn resource_helpers_return_optional_values() {
+        let (used, total) = storage();
+        assert!(used.is_none() || total.is_some());
+        assert!(metrics().started.elapsed() < Duration::from_secs(1));
     }
 }

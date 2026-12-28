@@ -357,7 +357,7 @@ def every_call():
   else:wrong.append(label);print('FAIL',label,flush=True)
  def template(path):
   path=path.split('?')[0]
-  return re.sub(r'^(/(contacts|relationships|messages|photos)/)(?!read$)[^/]+$',r'\1{id}',path)
+  return re.sub(r'^(/v1/(contacts|relationships|messages|photos)/)(?!read$)[^/]+$',r'\1{id}',path)
  def ask(method,path,body=None,token=me,kind=None):
   tested.add((method,template(path)))
   return call(path,token,method,body,str(uuid.uuid4()),kind=kind)
