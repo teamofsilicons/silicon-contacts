@@ -1,4 +1,4 @@
-# Checks every backend pull request and every merge to main with the shared infrastructure workflows.
+# Checks every pull request, tests the image of every push to staging, and puts that image live on a merge to main.
 name: Backend
 
 on:
@@ -9,7 +9,7 @@ on:
 
 permissions: {}
 
-# The shared deploy workflow builds and tests first, then deploys only when SILICON_DEPLOYS=on.
+# The shared deploy workflow builds and tests on staging, and deploys on main only when SILICON_DEPLOYS=on.
 concurrency:
   group: backend-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

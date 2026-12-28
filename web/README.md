@@ -1,6 +1,6 @@
 # The Contacts website
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -48,11 +48,11 @@ They are read when a page is opened, not when the website is built. On Vercel, d
 
 ## Where data is kept
 
-On the backend. The browser keeps the backend's session cookie, which page code cannot read, `sc_signed_in`, and whether the sidebar is open.
+On the backend. The browser keeps the backend's session cookie, which page code cannot read, `sc_signed_in`, and how wide the sidebar is. A tab also keeps a message that has not been confirmed yet, so that trying again sends it once.
 
 ## Things that surprise people
 
-- `public/docs/api.md` is a link to `docs/API.md`. Edit that one. `openapi.yaml` is the real file.
+- `public/docs/api.md` is a link to `docs/API.md`. Edit that one. `operations.md` and `TING_SESSIONS.md` are copies of `docs/OPERATIONS.md` and `docs/TING_SESSIONS.md`: edit those, then copy them here. `openapi.yaml` is the real file.
 - The content policy is strict. A script, font or call from another address is blocked until `page` in `server/site.ts` allows it.
 - `index.html` must not end up in `dist`: Vercel would send it to everyone, signed in or not. The build moves both pages to `html`.
 - `/v1` and `/auth` do not work here. They are the backend's, and this address answers "not found".

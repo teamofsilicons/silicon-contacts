@@ -128,7 +128,6 @@ To show a list of people your app already knows, ask for all of them with one `P
 - `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two.
 - A wrong or unknown ID fails alone. No IDs, or more than 100, is 422 `invalid_ids`.
 - A name found by UUID can be ten minutes old, as in lists. Prefer UUIDs: Contacts usually answers them without asking Accounts.
-- A Contacts backend from before this call answers 405. Then ask one by one.
 
 POST and PUT replace the complete saved-details snapshot. Preserve fields you want to retain when updating; omitted optional details are cleared/defaulted. Example:
 
@@ -151,7 +150,7 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
-Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once every ten minutes, so a changed ID, name or picture can take that long to show; `GET /v1/lookup` is always current. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
+Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once every ten minutes, so a changed ID, name or picture can take that long to show; `GET /v1/lookup` is always current. `GET /v1/relationships` shows what was read last, without asking. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
 
 ```js
 const upload = new FormData();

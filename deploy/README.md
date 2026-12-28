@@ -4,7 +4,12 @@ Last updated: 2026-12-29
 
 ## What this is
 
-The files that create the Contacts server and install a release on it. The next way, several copies in pods, is prepared in [pods](pods/README.md) and not live. A person runs them. Nothing here starts by itself, and merging to `main` puts nothing live.
+Contacts runs in [pods](pods/README.md), and [pod.yaml](pod.yaml) says what they need. A release goes live like this:
+
+1. A push to `staging` builds the image and runs [all its tests](pods/test.sh).
+2. A merge of `staging` into `main` puts that same image live, while the switch `SILICON_DEPLOYS` is `on`. [backend.yml](../.github/workflows/backend.yml) starts both, and the [infrastructure project](https://github.com/teamofsilicons/silicon-infrastructure/blob/main/DEPLOYS.md) explains the rest, also how to go back.
+
+The other files here create one server for Contacts alone and install a release on it. Contacts does not run there today. A person runs them, nothing starts them by itself, and the rest of this page is about them.
 
 ## How it works
 
@@ -29,7 +34,7 @@ python3 deploy/package.py       # needs the builds and the Caddy download from t
 python3 deploy/install.py --help
 ```
 
-There is no automated test for this folder. After an install, check `/readyz` and a real sign-in on the website. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
+There is no automated test for these files. After an install, check `/readyz` and a real sign-in on the website. Past releases and their checks are in [docs](../docs), in the `DEPLOYMENT` files. Settings are explained in [OPERATIONS.md](../docs/OPERATIONS.md).
 
 ## Settings and addresses
 

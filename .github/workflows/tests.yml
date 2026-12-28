@@ -1,7 +1,7 @@
 name: Tests
-# Every backend test against the finished image, on each pull request, on main, and on next/pods. The website is
-# tested with a pull request and on main. A change of text runs only the two quick jobs. It publishes nothing and
-# holds no secret.
+# Every backend test against the finished image, on each pull request into staging, on staging, and on next/pods.
+# The website is tested with a pull request and on staging. A change of text runs only the two quick jobs.
+# It publishes nothing and holds no secret.
 on:
   pull_request:
     branches: [staging]

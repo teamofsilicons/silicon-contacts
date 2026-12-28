@@ -52,7 +52,7 @@ python3 tests/services.py      # second terminal: stand-ins for Accounts and Tin
 scripts/dev-test.sh            # third terminal: updates the database, then the backend on port 8798
 (cd web && pnpm preview)       # fourth terminal: the built website on port 8799
 python3 tests/api_e2e.py       # fifth terminal: the end-to-end tests
-CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
+CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace -- --test-threads=1
 ```
 
 Build the website first (`cd web && pnpm install --frozen-lockfile && pnpm build`); the tests open its pages. They empty the two local test databases. `bash deploy/pods/two-copies.sh` tests the image and needs Docker. More in [TESTING.md](../../docs/TESTING.md).
@@ -72,6 +72,7 @@ All settings are environment variables, read in `src/main.rs`.
 | `TING_APP_ID` | Ting's app ID |
 | `CONTACTS_BIND` | Where the program listens. `0.0.0.0:8080` when it is not set |
 | `CONTACTS_DB_CONNECTIONS` | The most database connections of one copy. 5 when it is not set |
+| `CONTACTS_THREADS` | How many threads answer requests. 2 when it is not set |
 | `RUST_LOG` | How much it writes to the log, as lines of JSON. `info` when it is not set |
 
 Every address has a default, and they are all in [endpoints.rs](../client/src/endpoints.rs). An address must use `https`, except on localhost. The sign-in page and the name of Accounts are read from Accounts itself, so someone with their own Accounts sets only its backend address.

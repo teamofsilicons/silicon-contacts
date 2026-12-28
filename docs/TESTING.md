@@ -2,7 +2,7 @@
 
 ## Reproducible local suite
 
-GitHub runs this whole suite, and [every test of the finished image](../deploy/pods/README.md), on every push to `main` and on every pull request that is not a draft: see [tests.yml](../.github/workflows/tests.yml). It leaves out what a change can't break: the image when only the website changed, and everything when only text changed. The check named `Tests` is green only when every part that was needed passed. It does not cover the browser and live checks further down.
+GitHub runs this whole suite, and [every test of the finished image](../deploy/pods/README.md), on every pull request into `staging` that is not a draft and on every push to `staging`: see [tests.yml](../.github/workflows/tests.yml). It leaves out what a change can't break: the image when only the website changed, and everything when only text changed. The check named `Tests` is green only when every part that was needed passed. It does not cover the browser and live checks further down.
 
 The tests use a real HTTP server, real PostgreSQL, compiled CLI and normal Accounts protocols. `tests/services.py` supplies synthetic Accounts/Ting servers; it does not add a bypass to Contacts. Do not point it at production.
 
@@ -17,12 +17,12 @@ python3 tests/services.py   # terminal 1
 scripts/dev-test.sh        # terminal 2
 (cd web && pnpm preview)    # terminal 3
 python3 tests/api_e2e.py    # terminal 4
-CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
+CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace -- --test-threads=1
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-The API suite truncates only the named local `contacts` database on port 5468 and resets the loopback fixtures. The scheduler test requires a database URL ending in `contacts_scheduler_test` and truncates that database. Both are disposable test databases. `contacts_live` is separate and is never reset by these suites. `CONTACTS_PG_BIN` can override the local PostgreSQL binary directory; `CONTACTS_PSQL` can override the API suite's psql executable.
+The API suite truncates only the named local `contacts` database on port 5468 and resets the loopback fixtures. The scheduler test requires a database URL ending in `contacts_scheduler_test` and truncates that database. Both are disposable test databases. The Rust tests run one at a time, because another one uses the same database. `contacts_live` is separate and is never reset by these suites. `CONTACTS_PG_BIN` can override the local PostgreSQL binary directory; `CONTACTS_PSQL` can override the API suite's psql executable.
 
 `bash deploy/pods/two-copies.sh` checks that several copies of the backend work as one. It needs only Docker. `deploy/pods/api-test.sh` runs the API test below against two copies of the finished image. See [pods](../deploy/pods/README.md).
 
@@ -48,4 +48,4 @@ Screenshots and sanitized test logs are saved under the ignored `artifacts/` dir
 
 ## Live integration boundary
 
-`scripts/dev-live.py` uses the shared `si:saket-agents` identity's draft app registration, live Accounts and live Ting, with Contacts data local. CLI login/status and a birthday notification delivered to that same agent have been verified. The synthetic suite covers multi-account message and OBO cases without sending messages to real people. Live browser sign-in, live cross-app OBO and production hostname routing are separate release checks; do not equate protocol-fixture results with those checks.
+`scripts/dev-live.py` uses the shared `si:saket-agents` identity's app registration, live Accounts and live Ting, with Contacts data local. CLI login/status and a birthday notification delivered to that same agent have been verified. The synthetic suite covers multi-account message and OBO cases without sending messages to real people. Live browser sign-in, live cross-app OBO and production hostname routing are separate release checks; do not equate protocol-fixture results with those checks.
