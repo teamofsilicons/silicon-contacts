@@ -30,8 +30,8 @@ pub fn routes(pages: HeaderValue) -> Router<App> {
     Router::new()
         .route("/auth/start", get(start))
         .route("/auth/callback", get(callback))
-        .route("/auth/slt", post(slt))
-        .route("/auth/logout", post(logout).layer(website))
+        .route("/v1/auth/slt", post(slt))
+        .route("/v1/auth/logout", post(logout).layer(website))
 }
 /// Whether browser code from anywhere but the Contacts website sent this.
 fn foreign_origin(app: &App, headers: &HeaderMap) -> bool {
@@ -134,7 +134,7 @@ fn set_cookie(app: &App, name: &str, value: &str, age: i64) -> String {
 #[derive(Clone)]
 pub struct Actor {
     pub uuid: String,
-    /// Only complete for `/me`. Everything else needs to know who asks, not what they are called.
+    /// Only complete for `/v1/me`. Everything else needs to know who asks, not what they are called.
     pub profile: Value,
 }
 /// How long a person's own name and time zone stand before Accounts is asked again. Whether they may

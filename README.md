@@ -64,7 +64,7 @@ When you change code in a folder, update its README and its "Last updated" date.
 
 ## Use Contacts in an interface
 
-Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://backend.contacts.teamofsilicons.com`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
+Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://backend.contacts.teamofsilicons.com/v1`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
 
 ## CLI
 
@@ -97,4 +97,4 @@ See [API.md](docs/API.md), [TESTING.md](docs/TESTING.md), [OPERATIONS.md](docs/O
 
 ## Developer portal address book
 
-`GET/POST/DELETE /integrations/developer/connection` reads, enables or revokes an explicit per-account address-book connection. The server-only header is `Authorization: Developer <Accounts access token for developer>`; live userinfo must match both the immutable UUID and developer audience. Connected calls may use existing `/contacts` CRUD and photos; messages, relationship controls and settings are denied. Contacts remain in the same canonical tables and keep custom names, photos and trust 1–255. Disconnecting preserves saved contacts. `GET /integrations/developer/lookup?q=c:id` (or `si:id`/UUID) previews public profiles without enabling address-book access. Third-party integrations continue using the existing Contacts proof/token contract.
+`GET/POST/DELETE /v1/integrations/developer/connection` reads, enables or revokes an explicit per-account address-book connection. The server-only header is `Authorization: Developer <Accounts access token for developer>`; live userinfo must match both the immutable UUID and developer audience. Connected calls may use existing `/v1/contacts` CRUD and photos; messages, relationship controls and settings are denied. Contacts remain in the same canonical tables and keep custom names, photos and trust 1–255. Disconnecting preserves saved contacts. `GET /v1/integrations/developer/lookup?q=c:id` (or `si:id`/UUID) previews public profiles without enabling address-book access. Third-party integrations continue using the existing Contacts proof/token contract.

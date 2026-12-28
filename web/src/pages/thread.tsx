@@ -44,7 +44,7 @@ export function Thread({ uuid }: { uuid: string }) {
   const { muted, blocked } = contact ?? conversation!;
   const name = contact?.name ?? conversation?.name;
   const relate = (change: { muted?: boolean; blocked?: boolean }) =>
-    act(() => request(`/relationships/${uuid}`, "PUT", change));
+    act(() => request(`/v1/relationships/${uuid}`, "PUT", change));
   const save = contact ? "Edit contact" : "Save contact";
   return (
     <>
@@ -144,7 +144,7 @@ function Messages({ peer, latest }: { peer: Account; latest?: string }) {
         .filter((id) => !observed.current.has(id));
       if (!ids.length || document.visibilityState !== "visible") return;
       ids.forEach((id) => observed.current.add(id));
-      request("/messages/read", "POST", { ids })
+      request("/v1/messages/read", "POST", { ids })
         .then(() =>
           Promise.all([
             client.invalidateQueries({ queryKey: ["conversations"] }),
@@ -211,7 +211,7 @@ function Messages({ peer, latest }: { peer: Account; latest?: string }) {
                       title: "Delete this message?",
                       body: "This removes the message from your history. The other account keeps their copy.",
                       action: "Delete",
-                      run: () => request(`/messages/${m.id}`, "DELETE"),
+                      run: () => request(`/v1/messages/${m.id}`, "DELETE"),
                     })
                   }
                 >
@@ -272,7 +272,7 @@ function Composer({ peer }: { peer?: Account }) {
         /* Keep the in-memory retry key. */
       }
       const sent = await request<{ recipient: string }>(
-        "/messages",
+        "/v1/messages",
         "POST",
         { to: recipient, body },
         operation.key,

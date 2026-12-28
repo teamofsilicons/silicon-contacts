@@ -22,13 +22,7 @@ use sha2::{Digest, Sha256};
 use silicon_accounts_client::{AccountsClient, AppClient, types::OidcDiscovery};
 use silicon_contacts_client::endpoints;
 use sqlx::{PgPool, Row};
-use std::{
-    collections::BTreeMap,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 use tower_http::cors::{AllowCredentials, AllowOrigin, CorsLayer};
 pub type Result<T> = std::result::Result<T, Error>;
@@ -36,73 +30,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 const NOTICE: Duration = Duration::from_secs(10);
 /// After this long it ends, finished or not. Kubernetes would end it at 30.
 const STOP: Duration = Duration::from_secs(25);
-
-struct HealthMetrics {
-    started: Instant,
-    requests_total: AtomicU64,
-    requests_by_endpoint: Mutex<BTreeMap<String, u64>>,
-}
-static HEALTH_METRICS: OnceLock<HealthMetrics> = OnceLock::new();
-fn metrics() -> &'static HealthMetrics {
-    HEALTH_METRICS.get_or_init(|| HealthMetrics {
-        started: Instant::now(),
-        requests_total: AtomicU64::new(0),
-        requests_by_endpoint: Mutex::new(BTreeMap::new()),
-    })
-}
-async fn count_requests(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let path = request.uri().path().to_owned();
-    let method = request.method().to_string();
-    let endpoint = request
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map(|matched| matched.as_str().to_owned())
-        .unwrap_or_else(|| path.clone());
-    let response = next.run(request).await;
-    if !matches!(path.as_str(), "/health" | "/healthz" | "/readyz") {
-        let current = metrics();
-        current.requests_total.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut counts) = current.requests_by_endpoint.lock() {
-            *counts.entry(format!("{method} {endpoint}")).or_default() += 1;
-        }
-    }
-    response
-}
-fn proc_bytes(file: &str, key: &str) -> Option<u64> {
-    std::fs::read_to_string(file)
-        .ok()?
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            (name.trim() == key)
-                .then(|| value.split_whitespace().next()?.parse::<u64>().ok())
-                .flatten()
-        })
-        .map(|value| value * 1024)
-}
-fn storage() -> (Option<u64>, Option<u64>) {
-    let Ok(output) = Command::new("df").args(["-kP", "/"]).output() else {
-        return (None, None);
-    };
-    let Some(line) = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .nth(1)
-        .map(str::to_owned)
-    else {
-        return (None, None);
-    };
-    let fields: Vec<_> = line.split_whitespace().collect();
-    if fields.len() < 3 {
-        return (None, None);
-    }
-    (
-        fields[2].parse::<u64>().ok().map(|value| value * 1024),
-        fields[1].parse::<u64>().ok().map(|value| value * 1024),
-    )
-}
 #[derive(Clone)]
 pub struct App {
     db: PgPool,
@@ -364,9 +291,9 @@ async fn serve() -> anyhow::Result<()> {
     };
     let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()
-        .route("/me", get(auth::me))
+        .route("/v1/me", get(auth::me))
         .route(
-            "/notifications/subscription",
+            "/v1/notifications/subscription",
             axum::routing::post(auth::subscribe),
         )
         .route_layer(from_fn_with_state((app.clone(), true), auth::check_origin))
@@ -393,15 +320,15 @@ async fn serve() -> anyhow::Result<()> {
     let router = Router::new()
         .route("/healthz", get(|| async { Json(json!({"ok":true})) }))
         .route("/readyz", get(ready))
-        .route("/health", get(metrics_health))
+        .route("/health", get(health))
         .merge(auth::routes(pages))
         .merge(developer::routes())
         .route(
-            "/integrations/dm/contact-check",
+            "/v1/integrations/dm/contact-check",
             axum::routing::post(briefcase::dm_check),
         )
         .route(
-            "/integrations/briefcase/share-check",
+            "/v1/integrations/briefcase/share-check",
             axum::routing::post(briefcase::share_check),
         )
         .route_layer(from_fn_with_state((app.clone(), false), auth::check_origin))
@@ -409,7 +336,6 @@ async fn serve() -> anyhow::Result<()> {
         .fallback(|| async { Error::new(404, "not_found", "This API endpoint does not exist.") })
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024))
         .layer(from_fn(auth::security_headers))
-        .layer(from_fn(count_requests))
         .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(env("CONTACTS_BIND", "0.0.0.0:8080")).await?;
     tracing::info!(address=%listener.local_addr()?,"Contacts listening");
@@ -460,41 +386,6 @@ async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<
     Ok(Json(
         json!({"ok":true,"service":"silicon-contacts","version":env!("CARGO_PKG_VERSION")}),
     ))
-}
-async fn metrics_health(
-    axum::extract::State(app): axum::extract::State<App>,
-) -> Result<Json<Value>> {
-    // Keep the liveness/readiness check in one place while exposing process metrics only here.
-    health(axum::extract::State(app)).await?;
-    let current = metrics();
-    let (storage_used, storage_total) = storage();
-    let requests_by_endpoint = current
-        .requests_by_endpoint
-        .lock()
-        .map(|counts| counts.clone())
-        .unwrap_or_default();
-    Ok(Json(json!({
-        "status":"ok",
-        "service":"silicon-contacts",
-        "uptime_seconds":current.started.elapsed().as_secs(),
-        "memory":{"used_bytes":proc_bytes("/proc/self/status", "VmRSS"),"total_bytes":proc_bytes("/proc/meminfo", "MemTotal")},
-        "storage":{"used_bytes":storage_used,"total_bytes":storage_total},
-        "requests_total":current.requests_total.load(Ordering::Relaxed),
-        "requests_by_endpoint":requests_by_endpoint,
-        "process":{"pid":std::process::id()},
-    })))
-}
-
-#[cfg(test)]
-mod health_tests {
-    use super::*;
-
-    #[test]
-    fn resource_helpers_return_optional_values() {
-        let (used, total) = storage();
-        assert!(used.is_none() || total.is_some());
-        assert!(metrics().started.elapsed() < Duration::from_secs(1));
-    }
 }
 /// Waits for the signal, and says how long requests may still come in. Nobody sends any after Ctrl-C.
 async fn told_to_stop() -> Duration {

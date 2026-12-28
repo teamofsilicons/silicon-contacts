@@ -102,7 +102,7 @@ pub async fn legacy_accepted(app: &App, original: &Value) -> Result<bool> {
     for _ in 0..100 {
         let response = app
             .http
-            .post(format!("{}/sent/query", app.config.ting_url))
+            .post(format!("{}/v1/sent/query", app.config.ting_url))
             .bearer_auth(&proof)
             .json(&query)
             .send()
@@ -122,7 +122,7 @@ pub async fn legacy_accepted(app: &App, original: &Value) -> Result<bool> {
             }
             let response = app
                 .http
-                .post(format!("{}/sent/query", app.config.ting_url))
+                .post(format!("{}/v1/sent/query", app.config.ting_url))
                 .bearer_auth(&proof)
                 .json(&json!({"app_id":app.config.app_id,"id":string(item,"id")?}))
                 .send()
