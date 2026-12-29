@@ -12,8 +12,11 @@ use silicon_accounts_client::{
     types::{AccountSummary, ProofKind, TokenResponse},
 };
 use std::collections::HashMap;
+use subtle::ConstantTimeEq;
 /// How long a browser has to finish a sign-in it started.
 pub const SIGN_IN_SECONDS: i64 = 600;
+/// How many unfinished sign-ins, one for each tab, a browser keeps.
+const MAX_LOGIN_COOKIES: usize = 3;
 /// Only the Contacts website's exact address may send the session cookie, which `check_origin` also
 /// enforces.
 pub fn website_only(pages: &HeaderValue) -> AllowCredentials {
@@ -95,16 +98,46 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
     }
     response
 }
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
     headers
-        .get("cookie")?
-        .to_str()
-        .ok()?
-        .split(';')
-        .find_map(|part| {
+        .get_all("cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|header| header.split(';'))
+        .filter_map(|part| {
             let (k, v) = part.trim().split_once('=')?;
-            (k == name).then(|| v.to_owned())
+            Some((k.trim(), v.trim()))
         })
+}
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    cookies(headers).find_map(|(k, v)| (k == name).then(|| v.to_owned()))
+}
+/// Only this address can set or read a cookie with `__Host-`, not its sibling addresses.
+fn login_cookie_prefix(app: &App) -> &'static str {
+    if app.config.backend_url.starts_with("https://") {
+        "__Host-sc_login_"
+    } else {
+        "sc_login_"
+    }
+}
+/// Every sign-in has its own cookie, so that two tabs don't disturb each other.
+fn login_cookie_name(app: &App, state_hash: &str) -> String {
+    format!("{}{}", login_cookie_prefix(app), &state_hash[..16])
+}
+fn other_browser() -> Error {
+    Error::new(
+        400,
+        "invalid_state",
+        "This sign-in belongs to another browser. Restart sign-in.",
+    )
+}
+fn expired_state() -> Error {
+    Error::new(400, "expired_state", "This sign-in expired. Start again.")
+}
+fn add_cookie(r: &mut Response, cookie: String) -> Result<()> {
+    r.headers_mut()
+        .append("set-cookie", cookie.parse().map_err(|_| internal())?);
+    Ok(())
 }
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers
@@ -527,18 +560,24 @@ async fn store_session(app: &App, token: &str, v: &Value) -> Result<()> {
 }
 async fn start(
     State(app): State<App>,
+    h: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     let state = random();
+    let state_hash = hash(&state);
     let verifier = random();
     let token = random();
+    // Unlike the state, this never stands in an address.
+    let browser = random();
     sqlx::query(
-        "INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at) VALUES($1,$2,$3,$4)",
+        "INSERT INTO oauth_flows(state_hash,verifier,session_token,created_at,browser_hash) \
+         VALUES($1,$2,$3,$4,$5)",
     )
-    .bind(hash(&state))
+    .bind(&state_hash)
     .bind(app.seal(&json!({"verifier":verifier}))?)
     .bind(app.seal(&json!({"token":token}))?)
     .bind(now())
+    .bind(hash(&browser))
     .execute(&app.db)
     .await?;
     let page = &app.discovery().await?.authorization_endpoint;
@@ -562,12 +601,16 @@ async fn start(
         url.query_pairs_mut().append_pair("intent", "signup");
     }
     let mut r = Redirect::to(url.as_str()).into_response();
-    r.headers_mut().insert(
-        "set-cookie",
-        set_cookie(&app, "sc_login", &state, SIGN_IN_SECONDS)
-            .parse()
-            .map_err(|_| internal())?,
-    );
+    let name = login_cookie_name(&app, &state_hash);
+    add_cookie(&mut r, set_cookie(&app, &name, &browser, SIGN_IN_SECONDS))?;
+    // Browsers send the oldest cookie first.
+    let waiting: Vec<&str> = cookies(&h)
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with(login_cookie_prefix(&app)))
+        .collect();
+    for oldest in waiting.iter().rev().skip(MAX_LOGIN_COOKIES - 1) {
+        add_cookie(&mut r, set_cookie(&app, oldest, "", 0))?;
+    }
     Ok(r)
 }
 async fn callback(
@@ -578,52 +621,60 @@ async fn callback(
     let state = q
         .get("state")
         .ok_or_else(|| Error::new(400, "invalid_state", "Restart sign-in."))?;
-    if cookie(&h, "sc_login").as_deref() != Some(state) {
-        return Err(Error::new(
-            400,
-            "invalid_state",
-            "This sign-in belongs to another browser. Restart sign-in.",
-        ));
-    }
+    let state_hash = hash(state);
     let row = sqlx::query("SELECT * FROM oauth_flows WHERE state_hash=$1 AND created_at>$2")
-        .bind(hash(state))
+        .bind(&state_hash)
         .bind(now() - SIGN_IN_SECONDS)
         .fetch_optional(&app.db)
         .await?
-        .ok_or_else(|| Error::new(400, "expired_state", "This sign-in expired. Start again."))?;
+        .ok_or_else(expired_state)?;
+    // The website cannot see this address's cookie, so it is told that there is one. If there is none
+    // after all, the website notices and shows its signed-out pages.
+    let mut r = Redirect::to(&format!("{}/api/signed-in", app.config.pages_url)).into_response();
+    // Reloaded or opened twice: whoever asks goes to the website with the cookies they already have.
+    if row.get("finished") {
+        return Ok(r);
+    }
+    let browser_hash = row
+        .get::<Option<String>, _>("browser_hash")
+        .ok_or_else(expired_state)?;
+    let name = login_cookie_name(&app, &state_hash);
+    let browser = cookie(&h, &name).ok_or_else(other_browser)?;
+    if !bool::from(hash(&browser).as_bytes().ct_eq(browser_hash.as_bytes())) {
+        return Err(other_browser());
+    }
+    let code = q.get("code").ok_or_else(|| {
+        Error::new(
+            400,
+            "sign_in_cancelled",
+            "Sign-in was cancelled. Please try again.",
+        )
+    })?;
     let saved = app.unseal(row.get("session_token"))?;
     let token = string(&saved, "token")?;
-    if !row.get::<bool, _>("finished") {
-        let code = q.get("code").ok_or_else(|| {
-            Error::new(
-                400,
-                "sign_in_cancelled",
-                "Sign-in was cancelled. Please try again.",
-            )
-        })?;
-        let verifier = app.unseal(row.get("verifier"))?;
-        let verifier = string(&verifier, "verifier")?;
-        let address = format!("{}/auth/callback", app.config.backend_url);
-        let key = format!("contacts-code:{}", hash(code));
-        let accounts = app.app();
-        let tokens =
-            exchange(|| accounts.exchange_code_with_key(code, &address, Some(verifier), &key))
-                .await?;
-        // Opened twice at the same moment, this runs twice and saves the same sign-in once.
-        store_session(&app, token, &tokens).await?;
-        sqlx::query("UPDATE oauth_flows SET finished=true WHERE state_hash=$1")
-            .bind(hash(state))
-            .execute(&app.db)
-            .await?;
+    let verifier = app.unseal(row.get("verifier"))?;
+    let verifier = string(&verifier, "verifier")?;
+    let address = format!("{}/auth/callback", app.config.backend_url);
+    let key = format!("contacts-code:{}", hash(code));
+    let accounts = app.app();
+    let tokens =
+        exchange(|| accounts.exchange_code_with_key(code, &address, Some(verifier), &key)).await?;
+    // Opened twice at the same moment, this runs twice and saves the same sign-in once.
+    store_session(&app, token, &tokens).await?;
+    // Only the first to get here hands out the session cookie.
+    let first = sqlx::query(
+        "UPDATE oauth_flows SET finished=true,verifier='',session_token='' \
+         WHERE state_hash=$1 AND NOT finished",
+    )
+    .bind(&state_hash)
+    .execute(&app.db)
+    .await?
+    .rows_affected()
+        == 1;
+    if first {
+        add_cookie(&mut r, set_cookie(&app, "sc_session", token, 77_760_000))?;
+        add_cookie(&mut r, set_cookie(&app, &name, "", 0))?;
     }
-    // The website cannot see this address's cookie, so it is told that there is one.
-    let mut r = Redirect::to(&format!("{}/api/signed-in", app.config.pages_url)).into_response();
-    r.headers_mut().append(
-        "set-cookie",
-        set_cookie(&app, "sc_session", token, 77_760_000)
-            .parse()
-            .map_err(|_| internal())?,
-    );
     Ok(r)
 }
 async fn slt(State(app): State<App>, Json(body): Json<Value>) -> Result<Json<Value>> {
@@ -710,7 +761,7 @@ mod tests {
         signed_out: bool,
         down: bool,
     }
-    fn access_token(key: &SigningKey, account: &str) -> String {
+    pub(super) fn access_token(key: &SigningKey, account: &str) -> String {
         let claims = json!({
             "iss": "https://accounts.example.test", "aud": "silicon-contacts", "sub": account,
             "mid": format!("silicon-contacts:{account}"), "fid": "f1", "exp": now() + 1800,
@@ -815,3 +866,5 @@ mod tests {
         server.abort();
     }
 }
+#[cfg(test)]
+mod sign_in_tests;
