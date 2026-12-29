@@ -1,13 +1,14 @@
 name: Tests
-# Every backend test against the finished image, on each pull request, on main, and on next/pods. The website is
-# tested with a pull request and on main. A change of text runs only the two quick jobs. It publishes nothing and
-# holds no secret.
+# Every backend test against the finished image, on each pull request into staging, on staging, and on next/pods.
+# The website is tested with a pull request and on staging. A change of text runs only the two quick jobs.
+# It publishes nothing and holds no secret.
 on:
   pull_request:
+    branches: [staging]
     # A draft gets no run. It gets a full one as soon as it is marked as ready.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main, next/pods]
+    branches: [staging, next/pods]
 permissions:
   contents: read
 concurrency:
@@ -29,10 +30,10 @@ jobs:
           fetch-depth: 0
       - id: files
         env:
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BEFORE: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Without a known commit before this one, everything counts as changed.
-          files=$(git diff --name-only "$BEFORE...HEAD" -- || echo crates/ web/)
+          # On staging everything counts as changed: all of it goes to main, also what an earlier push changed.
+          files=$([ -n "$BEFORE" ] && git diff --name-only "$BEFORE...HEAD" -- || echo crates/ web/)
           files=$(echo "$files" | tr ' ' '\n' | grep -v '\.md$' || true)
           has() { echo "$files" | grep -qE "$1" && echo true || echo false; }
           {

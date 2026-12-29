@@ -145,6 +145,7 @@ mod tests {
         let app = App {
             db: db.clone(),
             accounts: AccountsClient::new(&accounts_url)?,
+            checker: TokenChecker::new(AccountsClient::new(&accounts_url)?, "", ""),
             discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
@@ -157,6 +158,7 @@ mod tests {
                 key: vec![7; 32],
             }),
             stopping: watch::channel(false).1,
+            proofs: Arc::default(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);

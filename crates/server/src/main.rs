@@ -19,7 +19,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use silicon_accounts_client::{AccountsClient, AppClient, types::OidcDiscovery};
+use silicon_accounts_client::{AccountsClient, AppClient, TokenChecker, types::OidcDiscovery};
 use silicon_contacts_client::endpoints;
 use sqlx::{PgPool, Row};
 use std::{sync::Arc, time::Duration};
@@ -34,10 +34,14 @@ const STOP: Duration = Duration::from_secs(25);
 pub struct App {
     db: PgPool,
     accounts: AccountsClient,
+    /// Knows which access tokens are live. The whole copy shares it, because it remembers the answers.
+    checker: TokenChecker,
     discovery: Arc<tokio::sync::OnceCell<OidcDiscovery>>,
     http: reqwest::Client,
     config: Arc<Config>,
     stopping: watch::Receiver<bool>,
+    /// The proofs for Ting that can be used again. Only here: never saved, never logged.
+    proofs: Arc<worker::Proofs>,
 }
 pub struct Config {
     app_id: String,
@@ -276,11 +280,13 @@ async fn serve() -> anyhow::Result<()> {
         key,
     };
     let (stop, stopping) = watch::channel(false);
+    let accounts = AccountsClient::builder()
+        .base_url(endpoints::ACCOUNTS_BACKEND.read()?)
+        .timeout(Duration::from_secs(10))
+        .build()?;
     let app = App {
-        accounts: AccountsClient::builder()
-            .base_url(endpoints::ACCOUNTS_BACKEND.read()?)
-            .timeout(Duration::from_secs(10))
-            .build()?,
+        checker: TokenChecker::new(accounts.clone(), &cfg.app_id, &cfg.app_secret),
+        accounts,
         discovery: Arc::default(),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -288,6 +294,7 @@ async fn serve() -> anyhow::Result<()> {
         db: database()?,
         config: Arc::new(cfg),
         stopping,
+        proofs: Arc::default(),
     };
     let pages: header::HeaderValue = app.config.pages_url.parse()?;
     let resources = api::routes()
@@ -318,9 +325,9 @@ async fn serve() -> anyhow::Result<()> {
                 ]),
         );
     let router = Router::new()
-        .route("/healthz", get(|| async { Json(json!({"ok":true})) }))
+        .route("/healthz", get(alive))
         .route("/readyz", get(ready))
-        .route("/health", get(health))
+        .route("/health", get(alive))
         .merge(auth::routes(pages))
         .merge(developer::routes())
         .route(
@@ -363,15 +370,16 @@ async fn serve() -> anyhow::Result<()> {
     }
     Ok(())
 }
+/// Whether the program runs. Anyone may ask, so it says nothing else.
+async fn alive() -> Json<Value> {
+    Json(json!({"ok":true}))
+}
 /// Whether this copy should get requests. Accounts and Ting do not count: when one of them is slow,
 /// taking every copy away would only make it worse.
 async fn ready(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     if app.stopping() {
         return Err(Error::new(503, "stopping", "This copy is stopping."));
     }
-    health(axum::extract::State(app)).await
-}
-async fn health(axum::extract::State(app): axum::extract::State<App>) -> Result<Json<Value>> {
     let answer = sqlx::query("SELECT 1").execute(&app.db);
     if !matches!(
         tokio::time::timeout(Duration::from_secs(3), answer).await,

@@ -137,8 +137,7 @@ pub struct Actor {
     /// Only complete for `/v1/me`. Everything else needs to know who asks, not what they are called.
     pub profile: Value,
 }
-/// How long a person's own name and time zone stand before Accounts is asked again. Whether they may
-/// still come in is asked on every request.
+/// How long a person's own name and time zone stand before Accounts is asked again.
 const OWN_PROFILE_SECONDS: i64 = 60;
 // This cache is shared by address books. Never put consented private profile fields in it.
 pub fn public_profile(profile: &Value) -> Value {
@@ -188,9 +187,11 @@ async fn known(app: &App, uuid: &str, own: bool) -> Result<bool> {
     .fetch_one(&app.db)
     .await?)
 }
-/// Whose access token this is. Accounts checks the token every time.
+/// Whose access token this is. Accounts is asked once about a token, and tells every copy when its
+/// sign-in ends: normally within a second, and at most three minutes later. If it cannot be asked about
+/// one that is new here, that is a 503.
 async fn access_owner(app: &App, access_token: &str) -> Result<String> {
-    let live = app.app().introspect(access_token).await?;
+    let live = app.checker.check(access_token).await?;
     if !live.active
         || live.token_type.as_deref() != Some("access_token")
         || live.client_id.as_deref() != Some(&app.config.app_id)
@@ -200,6 +201,16 @@ async fn access_owner(app: &App, access_token: &str) -> Result<String> {
     live.sub
         .filter(|sub| !sub.is_empty())
         .ok_or_else(invalid_access)
+}
+/// While Accounts cannot answer, a saved name and time zone stand for another minute. False if there are
+/// none yet.
+async fn keep_profile(app: &App, uuid: &str) -> Result<bool> {
+    let kept = sqlx::query("UPDATE identities SET synced_at=$2 WHERE uuid=$1 AND synced_at>0")
+        .bind(uuid)
+        .bind(now())
+        .execute(&app.db)
+        .await?;
+    Ok(kept.rows_affected() > 0)
 }
 /// Bind live access and userinfo to the same permanent owner before writing any profile data.
 async fn own_profile(app: &App, access_token: &str, owner: &str) -> Result<Value> {
@@ -477,10 +488,13 @@ async fn caller(app: &App, h: &HeaderMap, scope: &str, whole: bool) -> Result<Ac
 }
 pub async fn access_actor(app: &App, access: &str, whole: bool) -> Result<Actor> {
     let uuid = access_owner(app, access).await?;
-    let profile = if !whole && known(app, &uuid, true).await? {
-        Value::Null
-    } else {
-        own_profile(app, access, &uuid).await?
+    if !whole && known(app, &uuid, true).await? {
+        let profile = Value::Null;
+        return Ok(Actor { uuid, profile });
+    }
+    let profile = match own_profile(app, access, &uuid).await {
+        Err(e) if e.status == 503 && !whole && keep_profile(app, &uuid).await? => Value::Null,
+        answer => answer?,
     };
     Ok(Actor { uuid, profile })
 }
@@ -681,4 +695,123 @@ async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
             .map_err(|_| internal())?,
     );
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use silicon_accounts_client::TokenCheckerOptions;
+    use std::sync::Mutex;
+    /// What the stand-in for Accounts does.
+    #[derive(Default)]
+    struct Accounts {
+        asked: usize,
+        signed_out: bool,
+        down: bool,
+    }
+    fn access_token(key: &SigningKey, account: &str) -> String {
+        let claims = json!({
+            "iss": "https://accounts.example.test", "aud": "silicon-contacts", "sub": account,
+            "mid": format!("silicon-contacts:{account}"), "fid": "f1", "exp": now() + 1800,
+        });
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let signed = format!(
+            "{}.{}",
+            part(json!({"alg":"EdDSA","kid":"k1"})),
+            part(claims)
+        );
+        let signature = URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).to_bytes());
+        format!("{signed}.{signature}")
+    }
+    /// This Accounts has no feed of sign-outs, so an answer counts for as long as it may be remembered.
+    #[tokio::test]
+    async fn without_the_feed_an_answer_counts_for_a_limited_time() {
+        const REMEMBER: Duration = Duration::from_secs(3);
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let accounts = Arc::new(Mutex::new(Accounts::default()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let discovery = json!({
+            "issuer": "https://accounts.example.test",
+            "authorization_endpoint": format!("{url}/authorize"),
+            "token_endpoint": format!("{url}/v1/oauth/token"),
+            "jwks_uri": format!("{url}/.well-known/jwks.json"),
+        });
+        let keys = json!({"keys":[{
+            "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1",
+            "x": URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes()),
+        }]});
+        let seen = accounts.clone();
+        let introspect = move || async move {
+            let mut accounts = seen.lock().unwrap();
+            if accounts.down {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            accounts.asked += 1;
+            if accounts.signed_out {
+                return Ok(Json(json!({"active":false})));
+            }
+            Ok(Json(json!({
+                "active": true, "token_type": "access_token", "client_id": "silicon-contacts",
+                "sub": "someone", "exp": now() + 1800,
+            })))
+        };
+        let router = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(|| async { Json(discovery) }),
+            )
+            .route("/.well-known/jwks.json", get(|| async { Json(keys) }))
+            .route("/v1/oauth/introspect", post(introspect));
+        let server = tokio::spawn(axum::serve(listener, router).into_future());
+        let client = AccountsClient::new(&url).unwrap();
+        let options = TokenCheckerOptions {
+            remember_for: REMEMBER,
+            ..Default::default()
+        };
+        let app = App {
+            db: PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap(),
+            checker: TokenChecker::with_options(client.clone(), "silicon-contacts", "x", options),
+            accounts: client,
+            discovery: Arc::default(),
+            http: reqwest::Client::new(),
+            config: Arc::new(Config {
+                app_id: "silicon-contacts".into(),
+                app_secret: "x".into(),
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
+                ting_url: "http://127.0.0.1:1".into(),
+                ting_app: "ting".into(),
+                key: vec![0; 32],
+            }),
+            stopping: watch::channel(false).1,
+            proofs: Arc::default(),
+        };
+        let (known, unknown) = (access_token(&key, "someone"), access_token(&key, "else"));
+        let status = async |token: &str| access_owner(&app, token).await.map_err(|e| e.status);
+
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(status(&known).await.as_deref(), Ok("someone"));
+        }
+        assert_eq!(accounts.lock().unwrap().asked, 1);
+        // Accounts is down: who is known here goes on, and nobody else is told to sign in again.
+        accounts.lock().unwrap().down = true;
+        assert_eq!(status(&known).await.as_deref(), Ok("someone"));
+        assert_eq!(status(&unknown).await, Err(503));
+        assert!(start.elapsed() < REMEMBER, "too slow to tell");
+        // It is back, and the sign-in ended meanwhile.
+        *accounts.lock().unwrap() = Accounts {
+            signed_out: true,
+            ..Default::default()
+        };
+        tokio::time::sleep(REMEMBER).await;
+        assert_eq!(status(&known).await, Err(401));
+        // A forged token is refused without a question.
+        let forged = access_token(&SigningKey::from_bytes(&[8; 32]), "someone");
+        assert_eq!(status(&forged).await, Err(401));
+        assert_eq!(accounts.lock().unwrap().asked, 1);
+        server.abort();
+    }
 }

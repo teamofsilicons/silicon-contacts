@@ -1,6 +1,6 @@
 # The Contacts backend
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -21,14 +21,14 @@ The program has two commands. `migrate` updates the database and ends. `serve` r
    - an Accounts access token issued for Contacts (`Bearer`), used by interfaces
    - a proof that a person let another app act for them (`Proof`)
    - a developer portal sign-in (`Developer`), which reaches the address book only
-3. **Is the sign-in still good?** Every request is checked with Silicon Accounts. Contacts never decides this alone. An expired token is renewed with the saved refresh token, once, even when several requests need it at the same moment. Each session remembers which Accounts issued it, and its tokens go to no other one.
+3. **Is the sign-in still good?** Silicon Accounts decides this, never Contacts. `access_owner` in `src/auth.rs` asks once about each access token and remembers the answer. Accounts tells every copy who signed out, so that counts normally within a second. While a copy can't hear that, an answer counts for three minutes. If Accounts can't be asked about a token that is new here, the answer is 503, never 401. An expired token is renewed with the saved refresh token, once, even when several requests need it at the same moment. Each session remembers which Accounts issued it, and its tokens go to no other one.
 4. **Do the work.** `src/api.rs` reads or changes the caller's own rows.
 
 **Signing in from a browser** (`start` and `callback` in `src/auth.rs`): the backend sends the browser to the sign-in page that Accounts names, receives it back at `/auth/callback`, sets a cookie for its own address only, and returns the browser to the website.
 
 **Sending a message** (`send` in `src/api.rs`): the recipient's rules are checked first, because blocked and unwanted senders are refused. The message, its notification and the answer are then saved together. The same `Idempotency-Key` always gets the same answer, so a retry never sends twice.
 
-**Notifications** (`src/worker.rs`, `src/ting.rs`): a loop in the same program runs every two seconds and hands waiting notifications to Ting. A failed one waits a little longer each time, up to about four minutes. The loop also creates birthday reminders at midnight and an unread reminder after 20:00, in the person's own time zone.
+**Notifications** (`src/worker.rs`, `src/ting.rs`): a loop in the same program runs every two seconds and hands waiting notifications to Ting. A failed one waits a little longer each time, up to about four minutes. To show Ting that it is Contacts, the loop asks Accounts for a proof that lasts five minutes and uses it for every notification, until less than a minute is left or Ting refuses it. The proof is only in memory. The loop also creates birthday reminders at midnight and an unread reminder after 20:00, in the person's own time zone.
 
 **Several copies** of the program can run at the same time and share all of this through the database. [How that works](../../deploy/pods/README.md).
 
@@ -52,7 +52,7 @@ python3 tests/services.py      # second terminal: stand-ins for Accounts and Tin
 scripts/dev-test.sh            # third terminal: updates the database, then the backend on port 8798
 (cd web && pnpm preview)       # fourth terminal: the built website on port 8799
 python3 tests/api_e2e.py       # fifth terminal: the end-to-end tests
-CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace
+CONTACTS_TEST_DATABASE_URL=postgres://contacts@127.0.0.1:5468/contacts_scheduler_test cargo test --workspace -- --test-threads=1
 ```
 
 Build the website first (`cd web && pnpm install --frozen-lockfile && pnpm build`); the tests open its pages. They empty the two local test databases. `bash deploy/pods/two-copies.sh` tests the image and needs Docker. More in [TESTING.md](../../docs/TESTING.md).
@@ -72,6 +72,7 @@ All settings are environment variables, read in `src/main.rs`.
 | `TING_APP_ID` | Ting's app ID |
 | `CONTACTS_BIND` | Where the program listens. `0.0.0.0:8080` when it is not set |
 | `CONTACTS_DB_CONNECTIONS` | The most database connections of one copy. 5 when it is not set |
+| `CONTACTS_THREADS` | How many threads answer requests. 2 when it is not set |
 | `RUST_LOG` | How much it writes to the log, as lines of JSON. `info` when it is not set |
 
 Every address has a default, and they are all in [endpoints.rs](../client/src/endpoints.rs). An address must use `https`, except on localhost. The sign-in page and the name of Accounts are read from Accounts itself, so someone with their own Accounts sets only its backend address.

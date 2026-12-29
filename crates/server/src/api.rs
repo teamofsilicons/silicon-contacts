@@ -169,7 +169,7 @@ async fn people(
             .fetch_all(&app.db)
             .await?
             .iter()
-            .map(|r| (r.get("peer"), contact_json(r)))
+            .map(|r| (r.get("peer"), contact_json(&h, r)))
             .collect();
     let rules: HashMap<String, (bool, bool)> = if developer::connection_used(&h) {
         HashMap::new()
@@ -245,8 +245,9 @@ fn profile(r: &PgRow, refreshed: &HashMap<String, Value>) -> Value {
         .and_then(|uuid| refreshed.get(uuid).cloned())
         .unwrap_or(saved)
 }
-fn contact_json(r: &PgRow) -> Value {
-    json!({
+/// One saved contact. The developer portal does not learn who is muted or blocked.
+fn contact_json(h: &HeaderMap, r: &PgRow) -> Value {
+    let mut contact = json!({
         "uuid": r.get::<String, _>("peer"),
         "account": saved_profile(r),
         "name": r.get::<String, _>("name"),
@@ -258,9 +259,12 @@ fn contact_json(r: &PgRow) -> Value {
         "birthday_day": r.get::<Option<i32>, _>("birthday_day"),
         "birthday_year": r.get::<Option<i32>, _>("birthday_year"),
         "trust": r.get::<i16, _>("trust"),
-        "muted": r.get::<bool, _>("muted"),
-        "blocked": r.get::<bool, _>("blocked"),
-    })
+    });
+    if !developer::connection_used(h) {
+        contact["muted"] = r.get::<bool, _>("muted").into();
+        contact["blocked"] = r.get::<bool, _>("blocked").into();
+    }
+    contact
 }
 async fn contacts(
     State(app): State<App>,
@@ -299,7 +303,7 @@ async fn contacts(
     let items: Vec<Value> = rows
         .iter()
         .map(|r| {
-            let mut v = contact_json(r);
+            let mut v = contact_json(&h, r);
             v["account"] = profile(r, &current);
             v
         })
@@ -308,14 +312,14 @@ async fn contacts(
         json!({"items":items,"total":total,"offset":offset,"limit":limit}),
     ))
 }
-async fn get_contact(app: &App, owner: &str, peer: &str) -> Result<Value> {
+async fn get_contact(app: &App, h: &HeaderMap, owner: &str, peer: &str) -> Result<Value> {
     let row = sqlx::query(concat!(contact_select!(), "c.owner=$1 AND c.peer=$2"))
         .bind(owner)
         .bind(peer)
         .fetch_optional(&app.db)
         .await?
         .ok_or_else(contact_not_found)?;
-    Ok(contact_json(&row))
+    Ok(contact_json(h, &row))
 }
 fn contact_not_found() -> Error {
     Error::new(
@@ -331,7 +335,9 @@ async fn contact(
 ) -> Result<Json<Value>> {
     let a = auth::actor(&app, &h, "contacts.read").await?;
     let p = auth::resolve(&app, &id).await?;
-    Ok(Json(get_contact(&app, &a.uuid, string(&p, "uuid")?).await?))
+    Ok(Json(
+        get_contact(&app, &h, &a.uuid, string(&p, "uuid")?).await?,
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -350,12 +356,16 @@ struct ContactInput {
     birthday_year: Option<i32>,
     trust: Option<u8>,
 }
+/// Whether a text has more Unicode characters than that, however many bytes each of them takes.
+fn longer(text: &str, characters: usize) -> bool {
+    text.chars().nth(characters).is_some()
+}
 fn validate(c: &ContactInput) -> Result<()> {
     if c.name.trim().is_empty()
-        || c.name.len() > 200
-        || c.note.len() > 10000
-        || c.phone.len() > 100
-        || c.email.len() > 320
+        || longer(&c.name, 200)
+        || longer(&c.note, 10_000)
+        || longer(&c.phone, 100)
+        || longer(&c.email, 320)
     {
         return Err(Error::new(
             422,
@@ -397,7 +407,7 @@ async fn save_contact(
         c.id.as_deref()
             .ok_or_else(|| Error::new(422, "id_required", "Choose a c:id or si:id."))?;
     let peer = auth::resolve(&app, id).await?;
-    save(&app, &a.uuid, string(&peer, "uuid")?, &c).await
+    save(&app, &h, &a.uuid, string(&peer, "uuid")?, &c).await
 }
 async fn update_contact(
     State(app): State<App>,
@@ -407,9 +417,15 @@ async fn update_contact(
 ) -> Result<Json<Value>> {
     let a = auth::actor(&app, &h, "contacts.write").await?;
     let peer = auth::resolve(&app, &id).await?;
-    save(&app, &a.uuid, string(&peer, "uuid")?, &c).await
+    save(&app, &h, &a.uuid, string(&peer, "uuid")?, &c).await
 }
-async fn save(app: &App, owner: &str, peer: &str, c: &ContactInput) -> Result<Json<Value>> {
+async fn save(
+    app: &App,
+    h: &HeaderMap,
+    owner: &str,
+    peer: &str,
+    c: &ContactInput,
+) -> Result<Json<Value>> {
     validate(c)?;
     if owner == peer {
         return Err(Error::new(
@@ -457,7 +473,7 @@ async fn save(app: &App, owner: &str, peer: &str, c: &ContactInput) -> Result<Js
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Json(get_contact(app, owner, peer).await?))
+    Ok(Json(get_contact(app, h, owner, peer).await?))
 }
 async fn remove_contact(
     State(app): State<App>,
@@ -632,7 +648,7 @@ struct Send {
 }
 async fn send(State(app): State<App>, h: HeaderMap, Json(v): Json<Send>) -> Result<Json<Value>> {
     let a = auth::actor(&app, &h, "messages.write").await?;
-    if v.body.trim().is_empty() || v.body.len() > 10000 {
+    if v.body.trim().is_empty() || longer(&v.body, 10_000) {
         return Err(Error::new(
             422,
             "invalid_message",

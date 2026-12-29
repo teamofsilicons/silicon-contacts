@@ -96,7 +96,7 @@ pub fn prepare(
 /// app-owned history before resubmitting. Ting 0.4 rejects legacy type names
 /// even as query filters, so page by recipient and match the original locally.
 pub async fn legacy_accepted(app: &App, original: &Value) -> Result<bool> {
-    let proof = crate::worker::proof(app, "tings.read", "contacts-legacy-recovery").await?;
+    let proof = crate::worker::proof(app, "tings.read").await?;
     let mut query = json!({"app_id":app.config.app_id,"for":original["for"],"limit":100});
     let mut cursors = std::collections::HashSet::new();
     for _ in 0..100 {
@@ -108,6 +108,7 @@ pub async fn legacy_accepted(app: &App, original: &Value) -> Result<bool> {
             .send()
             .await?;
         if !response.status().is_success() {
+            crate::worker::forget(app, "tings.read");
             return Err(Error::new(
                 503,
                 "ting_legacy_lookup_pending",
@@ -128,6 +129,7 @@ pub async fn legacy_accepted(app: &App, original: &Value) -> Result<bool> {
                 .send()
                 .await?;
             if !response.status().is_success() {
+                crate::worker::forget(app, "tings.read");
                 return Err(Error::new(
                     503,
                     "ting_legacy_lookup_pending",

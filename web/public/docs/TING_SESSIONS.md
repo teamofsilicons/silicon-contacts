@@ -17,7 +17,7 @@ Use `session_id` for feedback to the session that initiated an action, including
 message-send confirmation, action acknowledgement, progress, completion and
 failure. Include the initiating account UUID too and let Ting verify the
 pairing. Do not silently broadcast the result or substitute the newest session
-if the originating session has ended. Contacts 0.1.1 implements optional
+if the originating session has ended. Contacts implements optional
 `messageSent` feedback; general action progress/completion events remain a
 pattern for future asynchronous operations.
 
@@ -131,9 +131,9 @@ The proposed integration is:
 Verify with two tabs, two agents, multiple accounts, offline sends, reconnects,
 revocation, silent digests, duplicate events and logout during a pending fetch.
 The granting/receiving capability belongs in Ting before the browser stops
-polling; it is not part of this Contacts compatibility patch.
+polling.
 
-## Publisher compatibility implemented here
+## Notification types
 
 | Internal event kind | Ting 0.4 type |
 | --- | --- |
@@ -154,10 +154,9 @@ marked sent locally without creating another notification. A missing original
 can be resubmitted with the new type and the same key only within the original
 14-day idempotency window, with a margin. Lookup failure, differing history or
 an expired window leaves the event pending for retry/operator review. Already
-sent/suppressed rows are untouched. No database migration is required.
+sent/suppressed rows are untouched.
 
-Before production rollout, inspect pending rows and any Ting preferences tied
-to the old type names. Renaming a type does not transfer recipient-specific
+Renaming a type does not transfer recipient-specific
 Ting type preferences; coordinate that preservation in Ting rather than
 overwriting user choices from Contacts. Account/app-wide Ting preferences and
 Contacts' own mute/block rules keep their existing identities.

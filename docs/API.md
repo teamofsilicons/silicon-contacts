@@ -6,7 +6,7 @@ Build an address book, contact picker, inbox or full Contacts frontend against *
 
 1. Include `silicon-contacts` in your interface's app IDs. After Accounts sign-in, read `apps["silicon-contacts"].access_token` from the authorized response. If the account has not granted Contacts access, offer sign-in before loading private data.
 2. Send that token in `Authorization: Bearer TOKEN` on **every** Contacts resource request, including private photo downloads. Keep the interface secret and refresh credentials on the interface backend. The interface owns renewal and sign-out.
-3. Call `GET /v1/me` for the permanent owner UUID and their current profile. On every request, Contacts asks Accounts whether the access token is active and was issued to `silicon-contacts`. It reads the profile behind it from Accounts userinfo, for the same subject only, at most once a minute (`/v1/me` always). Each resource handler applies the same owner, participant and recipient-policy checks used by the native frontend. An app access token grants the signed-in account's Contacts operations. Accounts profile and optional timezone scopes control identity fields. The narrower proof scopes in the table below apply to delegated OBO calls only.
+3. Call `GET /v1/me` for the permanent owner UUID and their current profile. On every request, Contacts checks that the access token is active and was issued to `silicon-contacts`. It asks Accounts once about a token and remembers the answer until the token expires, and Accounts tells it when the sign-in ends. So a sign-out counts normally within a second, and at most three minutes later. It reads the profile behind it from Accounts userinfo, for the same subject only, at most once a minute (`/v1/me` always). Each resource handler applies the same owner, participant and recipient-policy checks used by the native frontend. An app access token grants the signed-in account's Contacts operations. Accounts profile and optional timezone scopes control identity fields. The narrower proof scopes in the table below apply to delegated OBO calls only.
 4. If the account wants Ting notifications, call `POST /v1/notifications/subscription` once after authorization. Inbox and address-book operations work independently of enrollment.
 
 From a different browser origin, set `credentials: "omit"`. The resource API supports CORS preflights for `Authorization`, `Content-Type` and `Idempotency-Key`. Cookie sessions, CLI sessions, proof-based integrations and local sign-in routes are for their existing first-party or server-side callers.
@@ -77,7 +77,7 @@ Another app obtains a Silicon Accounts **user-verification** proof with `receivi
 | `/v1/messages/UUID` | DELETE | `messages.write` |
 | `/v1/notifications/subscription` | POST | Direct Contacts app access token |
 
-`/health` is unauthenticated database readiness. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
+`/healthz` and `/health` need no sign-in and give the same answer, `{"ok":true}`, while the program runs. `/readyz` also checks the database, and answers 503 without it. Browser OAuth uses `/auth/start` and `/auth/callback`; logout is `POST /v1/auth/logout` for the local session, which ends even when Accounts cannot be reached to revoke its tokens. OBO callers manage their consent through Accounts.
 
 ## Briefcase incoming shares
 
@@ -125,10 +125,9 @@ To show a list of people your app already knows, ask for all of them with one `P
 ```
 
 - `contact` is what `GET /v1/contacts/UUID` returns (shortened here), or `null` if the caller has not saved this person.
-- `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two.
+- `muted` and `blocked` also count for people who are not saved, so you don't need `GET /v1/relationships` as well. The developer portal's connection doesn't get these two, in this or in any other answer about a contact.
 - A wrong or unknown ID fails alone. No IDs, or more than 100, is 422 `invalid_ids`.
 - A name found by UUID can be ten minutes old, as in lists. Prefer UUIDs: Contacts usually answers them without asking Accounts.
-- A Contacts backend from before this call answers 405. Then ask one by one.
 
 POST and PUT replace the complete saved-details snapshot. Preserve fields you want to retain when updating; omitted optional details are cleared/defaulted. Example:
 
@@ -147,11 +146,11 @@ POST and PUT replace the complete saved-details snapshot. Preserve fields you wa
 }
 ```
 
-`id` is required for POST and may be an Accounts UUID. PUT resolves its path. `name` is required, up to 200 UTF-8 bytes; note ≤10,000 bytes, phone ≤100, email ≤320. Trust defaults to 1; 0 represents unsaved and must be expressed by removal. A month/day pair is required when any birthday field is present. Yearless February 29 is accepted; dated birthdays must be valid. A contact cannot be the caller itself.
+`id` is required for POST and may be an Accounts UUID. PUT resolves its path. `name` is required, up to 200 characters; note ≤10,000, phone ≤100, email ≤320. A character is a Unicode code point, so a vowel sign in Hindi counts as one of its own. Trust defaults to 1; 0 represents unsaved and must be expressed by removal. A month/day pair is required when any birthday field is present. Yearless February 29 is accepted; dated birthdays must be valid. A contact cannot be the caller itself.
 
 Upload a PNG/JPEG/WebP as the first multipart field to `/v1/photos`. Input is limited to 5 MB and dimensions to 8192×8192; the server decodes and re-encodes a thumbnail ≤512×512 as PNG, discarding metadata. Only the owner or their scoped app can read/assign that photo. Contact deletion leaves mute/block rules and all message history intact. DELETE takes the saved account's UUID, so contacts of deleted accounts stay removable; a UUID or ID that matches no saved contact returns 404 `contact_not_found`.
 
-Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once every ten minutes, so a changed ID, name or picture can take that long to show; `GET /v1/lookup` is always current. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
+Public peer objects contain identifiers plus the name and picture Accounts permits Contacts to read. Contacts uses the Accounts directory, with an active, profile-consented membership as a fallback. Lists ask Accounts about the same account at most once every ten minutes, so a changed ID, name or picture can take that long to show; `GET /v1/lookup` is always current. `GET /v1/relationships` shows what was read last, without asking. Saved details belong to the address-book owner. The custom photo takes precedence over the Accounts picture, followed by initials. To show a private photo in a separate frontend, fetch the PNG with the bearer, set the image source to a blob URL and release the URL when the image is replaced. Send the bearer only to the Contacts API.
 
 ```js
 const upload = new FormData();
@@ -165,7 +164,7 @@ URL.revokeObjectURL(image);
 
 ## Messages and policy
 
-POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header of 1–200 bytes. The body must contain non-whitespace text and fit in 10,000 UTF-8 bytes. Generate one key per intentional send. Persist the key, exact body and recipient UUID while awaiting a receipt. Replaying the request recovers the same result. Changing the recipient or text for a used key returns 409. Concurrent retries create one durable message, at most one recipient notification, and at most one requested sender confirmation.
+POST `/v1/messages` with `{"to":"c:recipient","body":"Hello"}` and a required `Idempotency-Key` header of 1–200 bytes. The body must contain non-whitespace text and fit in 10,000 characters. Generate one key per intentional send. Persist the key, exact body and recipient UUID while awaiting a receipt. Replaying the request recovers the same result. Changing the recipient or text for a used key returns 409. Concurrent retries create one durable message, at most one recipient notification, and at most one requested sender confirmation.
 
 ```json
 {"id":"8be0c36d-8c1a-45ec-9030-361bc015e67f","sender":"11111111-1111-4111-8111-111111111111","recipient":"22222222-2222-4222-8222-222222222222","body":"Hello","created_at":1794956400,"read_at":null,"notification":"pending"}
@@ -210,6 +209,6 @@ Resource successes return HTTP 200. Application errors use `{"error":{"code":"co
 | 404 | The directory account, saved contact, owned photo or visible resource could not be found. Refresh the relevant list. |
 | 409 | For `idempotency_conflict`, recover the original send with its original inputs. Use a new key for a new message. |
 | 413, 415, 422 | Check the upload size, content type and field constraints before retrying. |
-| 429, 5xx, network error | Back off with jitter and honor `Retry-After` when supplied. Contacts publishes no fixed per-interface request quota. An Accounts outage can return 503. |
+| 429, 5xx, network error | Back off with jitter and honor `Retry-After` when supplied. Contacts publishes no fixed per-interface request quota. An Accounts outage can return 503. That never means that the token is bad: keep it and try again. A token that Contacts asked about less than three minutes before may still work. |
 
 Contact writes replace a snapshot for one owner and peer. Repeating a settings or relationship change reapplies its fields. A second contact removal may return 404. Each successful photo upload creates a new photo ID, so a blind retry can create another upload. Message sends have the dedicated idempotency contract above. Keep tokens and private contact or message contents out of support reports. Include the HTTP method, route, status, error code and UTC time when contacting [Team of Silicons](mailto:hello@teamofsilicons.com).
