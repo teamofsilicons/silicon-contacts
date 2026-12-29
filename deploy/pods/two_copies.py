@@ -107,8 +107,8 @@ def together():
     with concurrent.futures.ThreadPoolExecutor() as pool:
         answers = list(pool.map(lambda copy: request(copy + back, headers={'Cookie': login}), (TWO, ONE)))
     fixture('/test/accounts', slow=0)
-    cookies = {[c for c in h.get_all('set-cookie') if c.startswith('sc_session=')][0] for _, h, _ in answers}
-    check([a[0] for a in answers] == [303, 303] and len(cookies) == 1, 'a browser sign-in moves between copies, and opening it twice is one sign-in')
+    cookies = [c for _, h, _ in answers for c in h.get_all('set-cookie') or [] if c.startswith('sc_session=')]
+    check([a[0] for a in answers] == [303, 303] and len(cookies) == 1, 'a browser sign-in moves between copies, and opening it twice signs in once')
     session = {'Cookie': cookies.pop().split(';')[0]}
     for copy in (ONE, TWO):
         check(ok(copy + '/v1/me', headers=session)['account']['uuid'] == BROWSER, 'signed in on ' + copy)
