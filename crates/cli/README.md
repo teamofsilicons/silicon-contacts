@@ -23,7 +23,9 @@ target/debug/silicon-contacts --help
 python3 scripts/package-cli.py     # the package for Silicon Apps, checked on this computer
 ```
 
-The end-to-end tests run the real command: see [the backend](../server/README.md#how-to-run-and-test-it). The [release workflow](../../.github/workflows/release.yml) builds the packages. It is started by hand.
+The end-to-end tests run the real command: see [the backend](../server/README.md#how-to-run-and-test-it). The [release workflow](../../.github/workflows/release.yml) builds the packages.
+
+A new version is part of an ordinary release. Raise the version and write its notes; a push to `staging` then builds and starts every package, and after a merge to `main`, once the backend was watched for 15 minutes, exactly these files are published. [`deploy/packages.toml`](../../deploy/packages.toml) says what that is, and [DEPLOYS.md](https://github.com/teamofsilicons/silicon-infrastructure/blob/main/DEPLOYS.md#packages) how it works and what to do when it stops. The version is in the root `Cargo.toml`, the notes in `docs/RELEASE_CLI_VERSION.md`.
 
 ## Settings and addresses
 
