@@ -39,7 +39,7 @@ Register the website's exact origin with Accounts as an allowed origin, and the 
 
 ## Website
 
-`web` runs on Vercel as its own project, with `web` as the Root Directory and files outside it included, because `api.md` is a link to `docs/API.md`. It builds the branch `website`, which [website.yml](https://github.com/teamofsilicons/silicon-contacts/blob/main/.github/workflows/website.yml) moves after a merge to `main` that changed `web` or `docs/API.md`. [vercel.json](https://github.com/teamofsilicons/silicon-contacts/blob/main/web/vercel.json) has the rest. Static files come from `dist`. Every page comes from `api/page.ts`, which sends the app or the landing page, puts in the addresses and sets the Content-Security-Policy; extend that in `web/server/site.ts` before adding third-party assets. Pages are `no-store`, because the cookie decides which one is sent.
+`web` runs on Vercel as its own project, with `web` as the Root Directory and files outside it included, because `api.md` is a link to `docs/API.md`. It builds `main`, and the finished build waits as "Staged" until somebody promotes it: release the server first, then promote. [vercel.json](https://github.com/teamofsilicons/silicon-contacts/blob/main/web/vercel.json) has the rest. Static files come from `dist`. Every page comes from `api/page.ts`, which sends the app or the landing page, puts in the addresses and sets the Content-Security-Policy; extend that in `web/server/site.ts` before adding third-party assets. Pages are `no-store`, because the cookie decides which one is sent.
 
 | Variable | Default |
 | --- | --- |
