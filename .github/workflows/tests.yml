@@ -30,10 +30,10 @@ jobs:
           fetch-depth: 0
       - id: files
         env:
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BEFORE: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Without a known commit before this one, everything counts as changed.
-          files=$(git diff --name-only "$BEFORE...HEAD" -- || echo crates/ web/)
+          # On staging everything counts as changed: all of it goes to main, also what an earlier push changed.
+          files=$([ -n "$BEFORE" ] && git diff --name-only "$BEFORE...HEAD" -- || echo crates/ web/)
           files=$(echo "$files" | tr ' ' '\n' | grep -v '\.md$' || true)
           has() { echo "$files" | grep -qE "$1" && echo true || echo false; }
           {
