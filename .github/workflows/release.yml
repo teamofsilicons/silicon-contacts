@@ -1,5 +1,7 @@
 name: Build and verify release
 on:
+  push:
+    branches: [staging]
   workflow_dispatch:
     inputs:
       old_server:
@@ -8,8 +10,19 @@ on:
         default: false
 permissions:
   contents: read
+concurrency: # of the builds for staging only the newest counts
+  group: packages-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
+  # Is there a new version? Then a push to staging builds it, and main publishes exactly these files (deploy/packages.toml).
+  plan:
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/packages.yml@main
+    with:
+      step: plan
+      by_hand: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
   cli:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     permissions:
       contents: write
     strategy:
@@ -49,6 +62,12 @@ jobs:
           gh release create "candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$TARGET" \
             --draft --target "$GITHUB_SHA" --title "Contacts CLI candidate $TARGET" \
             --notes "Validated native package for this build." dist/*
+  keep:
+    if: github.ref == 'refs/heads/staging'
+    needs: [plan, cli]
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/packages.yml@main
+    with:
+      step: record
   production:
     if: inputs.old_server
     permissions:
