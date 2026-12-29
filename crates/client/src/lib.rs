@@ -115,14 +115,14 @@ impl Client {
         url.path().into()
     }
     pub async fn login(&self, slt: &str) -> Result<Value> {
-        self.request("POST", "/auth/slt", Some(json!({"slt":slt})), None)
+        self.request("POST", "/v1/auth/slt", Some(json!({"slt":slt})), None)
             .await
     }
     /// Upload a private contact picture. PNG, JPEG and WebP are supported, up to 5 MB.
     pub async fn upload_photo(&self, bytes: Vec<u8>) -> Result<Value> {
         let request = self
             .http
-            .post(self.url.join("/photos").unwrap())
+            .post(self.url.join("/v1/photos").unwrap())
             .multipart(reqwest::multipart::Form::new().part(
                 "file",
                 reqwest::multipart::Part::bytes(bytes).file_name("contact-photo"),
@@ -131,19 +131,19 @@ impl Client {
     }
     /// Download one of the caller's pictures as PNG bytes.
     pub async fn photo(&self, id: &str) -> Result<Vec<u8>> {
-        let url = self.url.join(&self.item("/photos/", id)).unwrap();
+        let url = self.url.join(&self.item("/v1/photos/", id)).unwrap();
         let response = self.execute(self.http.get(url)).await?;
         Ok(response.bytes().await.map_err(network)?.to_vec())
     }
     pub async fn me(&self) -> Result<Value> {
-        self.request("GET", "/me", None, None).await
+        self.request("GET", "/v1/me", None, None).await
     }
     /// Resolve a c:id, si:id or UUID to its account.
     pub async fn lookup(&self, id: &str) -> Result<Value> {
-        let mut url = self.url.join("/lookup").unwrap();
+        let mut url = self.url.join("/v1/lookup").unwrap();
         url.query_pairs_mut().append_pair("q", id);
         let query = url.query().unwrap_or_default();
-        self.request("GET", &format!("/lookup?{query}"), None, None)
+        self.request("GET", &format!("/v1/lookup?{query}"), None, None)
             .await
     }
     /// Any number of people at once, by c:id, si:id or UUID: who they are, the saved contact, and whether
@@ -153,31 +153,31 @@ impl Client {
         let mut items = Vec::with_capacity(ids.len());
         for ids in ids.chunks(100) {
             let v = self
-                .request("POST", "/lookup", Some(json!({"ids":ids})), None)
+                .request("POST", "/v1/lookup", Some(json!({"ids":ids})), None)
                 .await?;
             items.extend(v["items"].as_array().cloned().unwrap_or_default());
         }
         Ok(json!({"items":items}))
     }
     pub async fn contacts(&self) -> Result<Value> {
-        self.all("/contacts").await
+        self.all("/v1/contacts").await
     }
     pub async fn contact(&self, id: &str) -> Result<Value> {
-        self.request("GET", &self.item("/contacts/", id), None, None)
+        self.request("GET", &self.item("/v1/contacts/", id), None, None)
             .await
     }
     /// Remove a saved contact by its account UUID.
     pub async fn remove_contact(&self, uuid: &str) -> Result<Value> {
-        self.request("DELETE", &self.item("/contacts/", uuid), None, None)
+        self.request("DELETE", &self.item("/v1/contacts/", uuid), None, None)
             .await
     }
     /// Delete the caller's copy of a message.
     pub async fn delete_message(&self, id: &str) -> Result<Value> {
-        self.request("DELETE", &self.item("/messages/", id), None, None)
+        self.request("DELETE", &self.item("/v1/messages/", id), None, None)
             .await
     }
     pub async fn messages(&self) -> Result<Value> {
-        self.all("/messages").await
+        self.all("/v1/messages").await
     }
     async fn all(&self, path: &str) -> Result<Value> {
         let mut items = Vec::new();
@@ -204,7 +204,7 @@ impl Client {
         Ok(json!({"items":items,"total":offset,"unread":unread}))
     }
     pub async fn save(&self, contact: Value) -> Result<Value> {
-        self.request("POST", "/contacts", Some(contact), None)
+        self.request("POST", "/v1/contacts", Some(contact), None)
             .await
     }
     pub async fn send(&self, to: &str, body: &str, key: &str) -> Result<Value> {
@@ -223,13 +223,13 @@ impl Client {
         if let Some(session_id) = session_id {
             request["session_id"] = session_id.into();
         }
-        self.request("POST", "/messages", Some(request), Some(key))
+        self.request("POST", "/v1/messages", Some(request), Some(key))
             .await
     }
     pub async fn read(&self, ids: &[String], all: bool) -> Result<Value> {
         self.request(
             "POST",
-            "/messages/read",
+            "/v1/messages/read",
             Some(json!({"ids":ids,"all":all})),
             None,
         )
@@ -243,7 +243,7 @@ impl Client {
     ) -> Result<Value> {
         self.request(
             "PUT",
-            &self.item("/relationships/", id),
+            &self.item("/v1/relationships/", id),
             Some(json!({"muted":muted,"blocked":blocked})),
             None,
         )
@@ -263,15 +263,15 @@ mod tests {
     fn ids_cannot_address_other_endpoints() {
         let client = Client::new("https://contacts.example").unwrap();
         assert_eq!(
-            client.item("/messages/", "../contacts/a?b#c"),
-            "/messages/..%2Fcontacts%2Fa%3Fb%23c"
+            client.item("/v1/messages/", "../contacts/a?b#c"),
+            "/v1/messages/..%2Fcontacts%2Fa%3Fb%23c"
         );
         assert_eq!(
-            client.item("/contacts/", "c:alice"),
-            "/contacts/c:alice"
+            client.item("/v1/contacts/", "c:alice"),
+            "/v1/contacts/c:alice"
         );
         // A bare parent reference is dropped, leaving the collection itself.
-        assert_eq!(client.item("/messages/", ".."), "/messages");
+        assert_eq!(client.item("/v1/messages/", ".."), "/v1/messages");
         assert!(Client::new("http://contacts.example").is_err());
     }
 }

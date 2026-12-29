@@ -8,7 +8,7 @@ Live at **https://contacts.teamofsilicons.com**, with its backend at **https://b
 
 ## Run locally
 
-Requirements: Rust with the edition 2024 toolchain, Node.js 22.12+ or 24+, pnpm, PostgreSQL 16+ and Python 3. Cargo.lock and pnpm-lock.yaml pin dependencies.
+Requirements: Rust 1.98+, Node.js 24 or 26, pnpm 10, PostgreSQL 16+ and Python 3.11+. Cargo.lock and pnpm-lock.yaml pin dependencies.
 
 ```sh
 cargo build --locked --workspace
@@ -38,7 +38,7 @@ it does not enroll the target in Contacts or share email, phone, birthday, or ti
 Accounts deployment without that capability, Contacts falls back to consented app membership
 profiles. Saved names and custom pictures continue to override directory defaults.
 
-On this development Mac, `python3 scripts/dev-live.py` reads the private draft app registration and encryption key from the shared agent directory. It uses real Accounts/Ting and a separate local `contacts_live` database at http://127.0.0.1:8808. The script says how to serve the pages for it. It never reads or replaces the user's default Carbon session.
+On this development Mac, `python3 scripts/dev-live.py` reads the private app registration and encryption key from the shared agent directory. It uses real Accounts/Ting and a separate local `contacts_live` database at http://127.0.0.1:8808. The script says how to serve the pages for it. It never reads or replaces the user's default Carbon session.
 
 ## What is included
 
@@ -56,7 +56,7 @@ Each main folder has a README that explains how its code works:
 - [crates/client](crates/client/README.md): the Rust client
 - [crates/cli](crates/cli/README.md): the CLI
 - [web](web/README.md): the website
-- [deploy](deploy/README.md): the AWS server and releases, and [several copies in pods](deploy/pods/README.md)
+- [deploy](deploy/README.md): how a release goes live, and [the pods it runs in](deploy/pods/README.md)
 
 Every address they call is in `crates/client/src/endpoints.rs` or `web/server/endpoints.ts`.
 
@@ -64,7 +64,7 @@ When you change code in a folder, update its README and its "Last updated" date.
 
 ## Use Contacts in an interface
 
-Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://backend.contacts.teamofsilicons.com`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
+Add `silicon-contacts` to the interface's app IDs. Send `apps["silicon-contacts"].access_token` as a Bearer token to `https://backend.contacts.teamofsilicons.com/v1`. A standalone browser frontend can look up, create and edit contacts, use photos, read and send messages, manage relationship rules and settings, and enroll in Ting reminders. Start with the [interface API guide](https://contacts.teamofsilicons.com/docs/api.md) or import the [OpenAPI contract](https://contacts.teamofsilicons.com/docs/openapi.yaml).
 
 ## CLI
 
@@ -97,4 +97,4 @@ See [API.md](docs/API.md), [TESTING.md](docs/TESTING.md), [OPERATIONS.md](docs/O
 
 ## Developer portal address book
 
-`GET/POST/DELETE /integrations/developer/connection` reads, enables or revokes an explicit per-account address-book connection. The server-only header is `Authorization: Developer <Accounts access token for developer>`; live userinfo must match both the immutable UUID and developer audience. Connected calls may use existing `/contacts` CRUD and photos; messages, relationship controls and settings are denied. Contacts remain in the same canonical tables and keep custom names, photos and trust 1–255. Disconnecting preserves saved contacts. `GET /integrations/developer/lookup?q=c:id` (or `si:id`/UUID) previews public profiles without enabling address-book access. Third-party integrations continue using the existing Contacts proof/token contract.
+`GET/POST/DELETE /v1/integrations/developer/connection` reads, enables or revokes an explicit per-account address-book connection. The server-only header is `Authorization: Developer <Accounts access token for developer>`; live userinfo must match both the immutable UUID and developer audience. Connected calls may use existing `/v1/contacts` CRUD and photos; messages, relationship controls and settings are denied. Contacts remain in the same canonical tables and keep custom names, photos and trust 1–255. Disconnecting preserves saved contacts. `GET /v1/integrations/developer/lookup?q=c:id` (or `si:id`/UUID) previews public profiles without enabling address-book access. Third-party integrations continue using the existing Contacts proof/token contract.

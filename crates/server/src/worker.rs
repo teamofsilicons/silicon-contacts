@@ -1,7 +1,15 @@
 use super::*;
 use chrono::{Datelike, Timelike};
-use silicon_accounts_client::types::{IssueAppVerification, IssueUserVerification};
+use silicon_accounts_client::{
+    Secret,
+    types::{IssueAppVerification, IssueUserVerification},
+};
 use sqlx::{Postgres, Transaction, postgres::PgRow};
+use std::{collections::HashMap, sync::Mutex};
+/// For each scope, this app's own proof for Ting and when it ends. None of them is about a person.
+pub type Proofs = Mutex<HashMap<String, (Secret, i64)>>;
+/// A proof with fewer seconds left than this is not used again.
+const PROOF_LEFT: i64 = 60;
 /// Every copy runs this. Each waiting notification is taken by one of them, and so is each round of
 /// reminders. A copy that has to stop finishes what it started and leaves the rest to the others.
 pub async fn run(app: App) {
@@ -52,7 +60,13 @@ async fn turn(app: &App) -> Result<bool> {
     .await?;
     Ok(taken.rows_affected() > 0)
 }
-pub(crate) async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
+/// This app's proof for Ting. Accounts lets a proof be used until it ends, so one serves many calls.
+pub(crate) async fn proof(app: &App, scope: &str) -> Result<String> {
+    if let Some((token, ends)) = app.proofs.lock().unwrap().get(scope)
+        && ends - now() >= PROOF_LEFT
+    {
+        return Ok(token.expose().into());
+    }
     let p = app
         .app()
         .issue_app_verification(
@@ -61,18 +75,28 @@ pub(crate) async fn proof(app: &App, scope: &str, key: &str) -> Result<String> {
                 scopes: vec![scope.into()],
                 access_ttl_seconds: Some(300),
             },
-            Some(&format!("{key}:{}", now() / 120)),
+            // Never the key of an earlier request: Accounts would answer with that proof again.
+            Some(&random()),
         )
         .await?;
-    Ok(p.proof_token.expose().into())
+    let token = p.proof_token.expose().into();
+    if let Some(ends) = p.expires_at {
+        let kept = (p.proof_token, ends.unix_timestamp());
+        app.proofs.lock().unwrap().insert(scope.into(), kept);
+    }
+    Ok(token)
+}
+/// Drops a proof that Ting may have refused, so that the next try asks for a new one.
+pub(crate) fn forget(app: &App, scope: &str) {
+    app.proofs.lock().unwrap().remove(scope);
 }
 async fn register(app: &App) -> Result<()> {
-    let proof = proof(app, "types.manage", "contacts-catalog").await?;
+    let proof = proof(app, "types.manage").await?;
     for kind in ting::KINDS {
         let r = app
             .http
             .post(format!(
-                "{}/apps/{}/types",
+                "{}/v1/apps/{}/types",
                 app.config.ting_url, app.config.app_id
             ))
             .bearer_auth(&proof)
@@ -80,6 +104,7 @@ async fn register(app: &App) -> Result<()> {
             .send()
             .await?;
         if !r.status().is_success() {
+            forget(app, "types.manage");
             // Ting 0.4 returns 200 for an identical definition. A 409 means a
             // conflicting schema/description and must not be treated as ready.
             return Err(Error::new(
@@ -141,7 +166,7 @@ pub(crate) async fn register_subscription(
         .await?;
     let r = app
         .http
-        .post(format!("{}/subscriptions", app.config.ting_url))
+        .post(format!("{}/v1/subscriptions", app.config.ting_url))
         .bearer_auth(p.proof_token.expose())
         .json(&json!({"app_id":app.config.app_id,"for":owner}))
         .send()
@@ -270,11 +295,10 @@ async fn deliver(app: &App) -> Result<()> {
         };
         let id: i64 = row.get("id");
         let kind: String = row.get("kind");
-        let key: String = row.get("event_key");
         let result = match freeze(app, &mut tx, &row).await {
             Ok(Some(payload)) => {
                 tx.commit().await?;
-                post(app, &key, &payload, row.get("created_at")).await
+                post(app, &payload, row.get("created_at")).await
             }
             Ok(None) => {
                 sqlx::query("UPDATE outbox SET status='suppressed' WHERE id=$1")
@@ -393,7 +417,7 @@ async fn freeze(
     Ok(Some(p))
 }
 /// Hands one frozen notification to Ting.
-async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
+async fn post(app: &App, p: &Value, created_at: i64) -> Result<()> {
     if let Some(original) = p.get("legacy_notification") {
         if ting::legacy_accepted(app, original).await? {
             return Ok(());
@@ -408,10 +432,10 @@ async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
             ));
         }
     }
-    let proof = proof(app, "tings.send", key).await?;
+    let proof = proof(app, "tings.send").await?;
     let r = app
         .http
-        .post(format!("{}/tings", app.config.ting_url))
+        .post(format!("{}/v1/tings", app.config.ting_url))
         .bearer_auth(proof)
         .json(&p["notification"])
         .send()
@@ -429,6 +453,10 @@ async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
         })
         .map(|code| format!("ting_{code}"))
         .unwrap_or_else(|| "ting_pending".into());
+    // Every other refusal is about this one notification, and the proof is still good.
+    if status == 401 || code == "ting_permission_denied" {
+        forget(app, "tings.send");
+    }
     Err(Error::new(
         503,
         &code,
@@ -439,6 +467,86 @@ async fn post(app: &App, key: &str, p: &Value, created_at: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The stand-in numbers its proofs, so each answer shows whether Accounts was asked again.
+    #[tokio::test]
+    async fn a_proof_serves_many_notifications_until_it_ends_or_is_refused() {
+        let asked = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let seen = asked.clone();
+        let accounts = Router::new().route(
+            "/v1/proofs/app-verification",
+            axum::routing::post(move |h: HeaderMap, Json(body): Json<Value>| async move {
+                let mut seen = seen.lock().unwrap();
+                let key = h["idempotency-key"].to_str().unwrap().to_owned();
+                seen.push((key, body));
+                let ends = chrono::Utc::now() + chrono::TimeDelta::seconds(300);
+                Json(json!({"proof_token":format!("sap_{}", seen.len()),"expires_at":ends}))
+            }),
+        );
+        let ting = Router::new().route(
+            "/v1/tings",
+            axum::routing::post(|Json(ting): Json<Value>| async move {
+                let code = ting["refuse"].as_str().unwrap().to_owned();
+                let status = if code.is_empty() { 201 } else { 403 };
+                let status = StatusCode::from_u16(status).unwrap();
+                (status, Json(json!({"error":{"code":code}})))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = axum::serve(listener, accounts.merge(ting));
+        let server = tokio::spawn(server.into_future());
+        let app = App {
+            db: PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap(),
+            accounts: AccountsClient::new(&url).unwrap(),
+            checker: TokenChecker::new(AccountsClient::new(&url).unwrap(), "", ""),
+            discovery: Arc::default(),
+            http: reqwest::Client::new(),
+            config: Arc::new(Config {
+                app_id: "silicon-contacts".into(),
+                app_secret: "test".into(),
+                pages_url: "http://localhost".into(),
+                backend_url: "http://backend.localhost".into(),
+                ting_url: url,
+                ting_app: "ting".into(),
+                key: vec![0; 32],
+            }),
+            stopping: watch::channel(false).1,
+            proofs: Arc::default(),
+        };
+        let count = || asked.lock().unwrap().len();
+        let send = |refuse: &str| {
+            let (app, ting) = (app.clone(), json!({"notification":{"refuse":refuse}}));
+            async move { post(&app, &ting, now()).await }
+        };
+        let left = |seconds| {
+            let mut proofs = app.proofs.lock().unwrap();
+            proofs.get_mut("tings.send").unwrap().1 = now() + seconds;
+        };
+        for _ in 0..3 {
+            send("").await.unwrap();
+        }
+        assert_eq!(count(), 1);
+        // Each scope has its own proof.
+        assert_eq!(proof(&app, "tings.read").await.unwrap(), "sap_2");
+        assert_eq!(proof(&app, "tings.send").await.unwrap(), "sap_1");
+        // It is used again only while it lasts for at least another minute.
+        left(PROOF_LEFT + 5);
+        assert_eq!(proof(&app, "tings.send").await.unwrap(), "sap_1");
+        left(PROOF_LEFT - 1);
+        assert_eq!(proof(&app, "tings.send").await.unwrap(), "sap_3");
+        // A recipient who does not want it says nothing about the proof. A refused proof is not used again.
+        assert!(send("recipient_not_registered").await.is_err());
+        assert_eq!(proof(&app, "tings.send").await.unwrap(), "sap_3");
+        assert!(send("permission_denied").await.is_err());
+        assert_eq!(proof(&app, "tings.send").await.unwrap(), "sap_4");
+        assert_eq!(proof(&app, "tings.read").await.unwrap(), "sap_2");
+        let asked = asked.lock().unwrap();
+        let keys = asked.iter().map(|(key, _)| key);
+        assert_eq!(keys.collect::<std::collections::HashSet<_>>().len(), 4);
+        assert_eq!(asked[0].1["receiving_app"], "ting");
+        assert_eq!(asked[0].1["scopes"], json!(["tings.send"]));
+        server.abort();
+    }
     #[tokio::test]
     async fn reminders_obey_local_dates_and_are_idempotent() {
         let url = std::env::var("CONTACTS_TEST_DATABASE_URL")
@@ -453,6 +561,11 @@ mod tests {
         let app = App {
             db,
             accounts: AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+            checker: TokenChecker::new(
+                AccountsClient::new("http://127.0.0.1:8797").unwrap(),
+                "",
+                "",
+            ),
             discovery: Arc::default(),
             http: reqwest::Client::new(),
             config: Arc::new(Config {
@@ -465,6 +578,7 @@ mod tests {
                 key: vec![0; 32],
             }),
             stopping: watch::channel(false).1,
+            proofs: Arc::default(),
         };
         for (id, tz) in [
             ("owner", "Asia/Kolkata"),

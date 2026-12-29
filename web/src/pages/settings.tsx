@@ -24,11 +24,11 @@ export function Settings() {
     contacts = useContacts();
   const [adding, setAdding] = useState(false);
   const set = (change: Partial<Values>) =>
-    act(() => request("/settings", "PATCH", change));
+    act(() => request("/v1/settings", "PATCH", change));
   const relate = (
     uuid: string,
     change: { muted?: boolean; blocked?: boolean },
-  ) => act(() => request(`/relationships/${uuid}`, "PUT", change));
+  ) => act(() => request(`/v1/relationships/${uuid}`, "PUT", change));
   return (
     <>
       <PageBar title="Settings" />

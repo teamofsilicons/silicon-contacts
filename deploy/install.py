@@ -148,7 +148,7 @@ find /var/lib/contacts/backups -name '*.dump' -mtime +3 -delete
     run('systemctl','restart','contacts-api')
     for _ in range(45):
         try:
-            with urlopen('http://127.0.0.1:8798/health',timeout=3) as response:
+            with urlopen('http://127.0.0.1:8798/readyz',timeout=3) as response:
                 if response.status==200:break
         except Exception:pass
         time.sleep(2)

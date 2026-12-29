@@ -1,6 +1,6 @@
 # The Rust client for Contacts
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -12,7 +12,7 @@ The calls are in `src/lib.rs`. `src/endpoints.rs` lists every address the backen
 
 1. `Client::new(address)` takes the address of a Contacts backend. It must use `https`, except on localhost.
 2. `.session(token)` or `.proof(token)` adds the caller's sign-in. The library keeps it in memory only and saves nothing.
-3. Each function, such as `contacts`, `save`, `send` or `photo`, makes one API call. The two lists, `contacts` and `messages`, fetch every page and return the whole list.
+3. Each function, such as `contacts`, `save`, `send` or `photo`, makes one API call. The two lists, `contacts` and `messages`, fetch every page and return the whole list. `lookup_many` asks once for every 100 IDs.
 4. An error answer becomes an `Error` with the HTTP status, a short code and a sentence for people.
 
 `request` calls any API path that has no function of its own.
